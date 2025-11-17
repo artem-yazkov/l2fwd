@@ -11,7 +11,6 @@
 #include <rte_mbuf.h>
 #include <rte_mempool.h>
 #include <rte_lcore.h>
-#include <signal.h>
 
 typedef struct config_s {
     bool             work_at_main;
@@ -45,8 +44,8 @@ typedef struct ctx_worker_s {
     uint16_t                core_id;
     struct rte_mempool     *stat_mp;
     struct rte_ring        *stat_ring;
-    struct shared_flags_t  *shared_flags;
     config_t                config;
+    shared_flags_t         *shared_flags;
 } ctx_worker_t;
 
 typedef struct ctx_global_s {
@@ -64,15 +63,16 @@ typedef struct ctx_global_s {
 #define PORT_OUT    1
 #define PORTS_CNT   2
 
+static ctx_global_t ctx_global;
+
 void sigquit_handler(int signo, siginfo_t *info, void *context)
 {
-    ctx_global_t *ctx = context;
-    (void) info;
+    (void) info; (void) context;
     if (signo == SIGINT || signo == SIGTERM || signo == SIGHUP) {
         printf("\nSignal %d received, preparing to exit...\n", signo);
 
-        for (int i = 0; i < ctx->workers_cnt; i++) {
-            rte_atomic16_set(&ctx->shared_flags_a[i].quit, 1);
+        for (int i = 0; i < ctx_global.workers_cnt; i++) {
+            rte_atomic16_set(&ctx_global.shared_flags_a[i].quit, 1);
         }
     }
 }
@@ -124,14 +124,24 @@ int initialize_port(uint16_t port_id, ctx_global_t *ctx)
         fprintf(stderr, "can't configure port %u: %s\n", port_id, rte_strerror(rte_errno));
         return -1;
     }
-    if (rte_eth_rx_queue_setup(port_id, 0, 128, ctx->sock_id, NULL, ctx->pack_pool) < 0) {
-        fprintf(stderr, "can't create RX queue on port %u: %s\n", port_id, rte_strerror(rte_errno));
-        return -1;
+
+    /* RX/TX queues depend on port id */
+    // TODO: custom queue config ?
+    // TODO: address by worker id, not by lcore id
+    for (uint16_t iworker = 0; (port_id == PORT_IN) && (iworker < ctx->workers_cnt); iworker++) {
+        if (rte_eth_rx_queue_setup(port_id, iworker, 128, ctx->sock_id, NULL, ctx->pack_pool) < 0) {
+            fprintf(stderr, "can't create RX queue on port %u: %s\n", port_id, rte_strerror(rte_errno));
+            return -1;
+        }
     }
-    if (rte_eth_tx_queue_setup(port_id, 0, 256, ctx->sock_id, NULL) < 0) {
-        fprintf(stderr, "can't create TX queue on port %u: %s\n", port_id, rte_strerror(rte_errno));
-        return -1;
+    for (uint16_t iworker = 0; (port_id == PORT_OUT) && (iworker < ctx->workers_cnt); iworker++) {
+        if (rte_eth_tx_queue_setup(port_id, iworker, 256, ctx->sock_id, NULL) < 0) {
+            fprintf(stderr, "can't create TX queue on port %u: %s\n", port_id, rte_strerror(rte_errno));
+            return -1;
+        }
     }
+
+    /* Finalize configuration */
     if (rte_eth_dev_start(port_id) < 0) {
         fprintf(stderr, "can't start port %u: %s\n", port_id, rte_strerror(rte_errno));
         return -1;
@@ -287,16 +297,35 @@ void cleanup(const ctx_global_t *ctx)
     rte_free(ctx->workers);
 }
 
+int worker_main(void *ctx)
+{
+    //const uint16_t rx_port = PORT_IN;
+    //const uint16_t tx_port = PORT_OUT;
+    //const unsigned int lcore_id = rte_lcore_id();
+    (void) ctx;
+    return 0;
+}
+
 int main(const int argc, char *argv[])
 {
     config_t config = {0};
-    ctx_global_t ctx_global = {0};
-
     if (initialize(&ctx_global, &config, argc, argv) < 0) {
         cleanup(&ctx_global);
         return -1;
     }
-
+    /* Spawn workers */
+    unsigned int worker_count = 0;
+    unsigned int lcore_id;
+    RTE_LCORE_FOREACH_WORKER(lcore_id) {
+        if (rte_eal_remote_launch(worker_main, NULL, lcore_id) < 0) {
+            sigquit_handler(SIGTERM, NULL, NULL);
+            break;
+        }
+        worker_count++;
+    }
+    RTE_LCORE_FOREACH_WORKER(lcore_id) {
+        rte_eal_wait_lcore(lcore_id);
+    }
     cleanup(&ctx_global);
 
     return 0;
