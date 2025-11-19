@@ -1,3 +1,4 @@
+#include <locale.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -31,9 +32,10 @@ typedef struct stats_msg_s {
     uint64_t tx_packets;
     uint64_t rx_bytes;
     uint64_t tx_bytes;
-    uint64_t drop_packets;
+    uint64_t dx_packets;
+    uint64_t dx_bytes;
     uint16_t worker_id;
-} stats_msg_t;
+} stat_msg_t;
 
 typedef struct shared_flags_s {
     rte_atomic32_t  quit;
@@ -219,11 +221,11 @@ int initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
     }
 
     if (ctx->lcores_cnt > 1) {
-        /* Initialize Stats messages Pool and Ring, in order Main Core <- Workers communication */
+        /* Initialize Stat Messages Pool and Ring, in order Main Core <- Workers communication */
         ctx->stat_pool = rte_mempool_create(
             "STAT_POOL",        /* name */
             1024,               /* num elements */
-            sizeof(stats_msg_t),/* element size */
+            sizeof(stat_msg_t), /* element size */
             256,                /* per-lcore cache */
             0,                  /* private data size */
             NULL, NULL,         /* obj_init, obj_init_arg */
@@ -292,31 +294,55 @@ void cleanup(const ctx_global_t *ctx)
     printf("EAL cleanup complete\n");
 }
 
-int pkt_burst_process(ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stats_msg_t *stats)
+uint16_t pkt_burst_process(ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stat_msg_t *stat)
 {
-    (void) ctx_int; (void) stats;
+    (void) ctx_int; (void) stat;
     struct rte_mbuf *bufs[PKT_BURST_SIZE];
-    const uint16_t np_rx = rte_eth_rx_burst(PORT_IN, ctx->worker_id, bufs, PKT_BURST_SIZE);
+    uint16_t np_rx = rte_eth_rx_burst(PORT_IN, ctx->worker_id, bufs, PKT_BURST_SIZE);
     if (np_rx > 0) {
-        printf("worker %u, lcore %u: %u packets read\n", ctx->worker_id, ctx->lcore_id, np_rx);
+        //printf("worker %u, lcore %u: %u packets read\n", ctx->worker_id, ctx->lcore_id, np_rx);
+        stat->rx_packets += np_rx;
+        stat->dx_packets += np_rx;
         for (uint16_t i = 0; i < np_rx; i++) {
+            stat->rx_bytes += rte_pktmbuf_pkt_len(bufs[i]);
+            stat->dx_bytes += rte_pktmbuf_pkt_len(bufs[i]);
             rte_pktmbuf_free(bufs[i]);
         }
     }
-    return 0;
+    return np_rx;
 }
 
-int worker_main(void *ctx)
+int worker_main(void *pctx)
 {
-    ctx_worker_t     wctx = *(ctx_worker_t *)ctx;
-    ctx_worker_int_t wctx_int = {0};
-    stats_msg_t      wstats = {0};
-    shared_flags_t  *shared_flags = &g_shared_flags_a[wctx.worker_id];
-    rte_free(ctx);
+    ctx_worker_t     ctx = *(ctx_worker_t *)pctx;
+    ctx_worker_int_t ctx_int = {0};
+    stat_msg_t       stat_acc = { .worker_id = ctx.worker_id };
+    uint64_t         stat_acc_tm = rte_get_timer_cycles();
+    shared_flags_t  *shared_flags = &g_shared_flags_a[ctx.worker_id];
+    rte_free(pctx);
 
-    printf("worker %u at lcore %u start ... \n", wctx.worker_id, wctx.lcore_id);
+    printf("worker %u at lcore %u start ... \n", ctx.worker_id, ctx.lcore_id);
+
     while (!rte_atomic32_read(&shared_flags->quit)) {
-        pkt_burst_process(&wctx, &wctx_int, &wstats);
+        uint16_t np_rx = pkt_burst_process(&ctx, &ctx_int, &stat_acc);
+
+        if ((rte_get_timer_cycles() - stat_acc_tm) * 1000 / rte_get_timer_hz() >= ctx.config.state_ms_aggr) {
+            stat_msg_t *stat_msg;
+            if (rte_mempool_get(ctx.stat_mp, (void**)&stat_msg) == 0) {
+                *stat_msg = stat_acc;
+                if (rte_ring_enqueue(ctx.stat_ring, stat_msg) == 0) {
+                    stat_acc = (stat_msg_t) { .worker_id = ctx.worker_id };
+                    stat_acc_tm = rte_get_timer_cycles();
+                } else {
+                    fprintf(stderr, "worker %u, lcore %u: can't enqueue stat message\n", ctx.worker_id, ctx.lcore_id);
+                }
+            } else {
+                fprintf(stderr, "worker %u, lcore %u: can't get stat message from pool\n", ctx.worker_id, ctx.lcore_id);
+            }
+        }
+        if (np_rx == 0) {
+            rte_pause();
+        }
     }
 
     return 0;
@@ -357,7 +383,8 @@ int main(const int argc, char *argv[])
     shared_flags_t  *shared_flags = &g_shared_flags_a[worker_id];
     ctx_worker_t     wctx = {0};
     ctx_worker_int_t wctx_int = {0};
-    stats_msg_t      wstats = {0};
+    stat_msg_t       wstat = {0};
+    uint16_t         wnp_rx = 0;
     if (config.work_at_main) {
         wctx = (ctx_worker_t) {
             .worker_id = worker_id,
@@ -369,9 +396,42 @@ int main(const int argc, char *argv[])
         printf("worker %u at main lcore %u start ... \n", wctx.worker_id, wctx.lcore_id);
     }
 
+    setlocale(LC_ALL, "");
+    stat_msg_t stat_aggr = {0};
+    uint64_t   stat_report_tm = rte_get_timer_cycles();
     while (!rte_atomic32_read(&shared_flags->quit)) {
         if (config.work_at_main) {
-            pkt_burst_process(&wctx, &wctx_int, &wstats);
+            wnp_rx = pkt_burst_process(&wctx, &wctx_int, &wstat);
+        }
+        stat_msg_t *msgs[MSG_BURST_SIZE];
+        uint32_t    msgs_avail = 0;
+        uint32_t    msgs_received = rte_ring_dequeue_burst(
+            ctx_global.stat_ring, (void**)msgs, MSG_BURST_SIZE, &msgs_avail);
+
+        for (size_t imsg = 0; imsg < msgs_received; imsg++) {
+            stat_aggr.rx_packets += msgs[imsg]->rx_packets;
+            stat_aggr.rx_bytes += msgs[imsg]->rx_bytes;
+            stat_aggr.tx_packets += msgs[imsg]->tx_packets;
+            stat_aggr.tx_bytes += msgs[imsg]->tx_bytes;
+            stat_aggr.dx_packets += msgs[imsg]->dx_packets;
+            stat_aggr.dx_bytes += msgs[imsg]->dx_bytes;
+
+            rte_mempool_put(ctx_global.stat_pool, msgs[imsg]);
+        }
+
+        if ((rte_get_timer_cycles() - stat_report_tm) * 1000 / rte_get_timer_hz() >= config.state_ms_report) {
+            printf(
+                "\r Aggregate: %'lu RX-p, %'lu RX-b, %'lu TX-p, %'lu TX-b, %'lu DX-p, %'lu DX-b",
+                stat_aggr.rx_packets,
+                stat_aggr.rx_bytes,
+                stat_aggr.tx_packets,
+                stat_aggr.tx_bytes,
+                stat_aggr.dx_packets,
+                stat_aggr.dx_bytes);
+            fflush(stdout);
+            stat_report_tm = rte_get_timer_cycles();
+        } else  if ((wnp_rx == 0) && (msgs_avail == 0)) {
+            rte_pause();
         }
     }
 
@@ -379,6 +439,7 @@ int main(const int argc, char *argv[])
     RTE_LCORE_FOREACH_WORKER(lcore_id) {
         rte_eal_wait_lcore(lcore_id);
     }
+
     cleanup(&ctx_global);
 
     return 0;
