@@ -451,24 +451,30 @@ int main(const int argc, char *argv[])
         printf("worker %u at main lcore %u start ... \n", wctx.worker_id, wctx.lcore_id);
     }
 
+    printf("statistic bar legend:\n");
+    printf("    RX/TX/DX - Receive/Transmit aka Forward/Drop\n");
+    printf("    pi/bi - packets/bytes per interval (%u milliseconds)\n", config.state_ms_report);
+    printf("    p/b   - packets/bytes cummulative\n");
+    printf("press Ctrl-c to exit\n");
+
     setlocale(LC_ALL, ""); /* make aggregation stat line beatiful */
     stat_msg_t stat_aggr = {0};
+    uint64_t   rx_packets_prev = 0;
+    uint64_t   rx_bytes_prev = 0;
     uint64_t   stat_report_tm = rte_get_timer_cycles();
     uint64_t   rate_reset_tm = stat_report_tm;
     uint64_t   timer_hz = rte_get_timer_hz();
     while (!rte_atomic32_read(&shared_flags->quit)) {
-        uint64_t tm_now = rte_get_timer_cycles();
-
         if (config.work_at_main) {
             /* do worker job; it is save accumulate directly to main counters */
             wnp_rx = pkt_burst_process(&wctx, &wctx_int, &stat_aggr);
             /* rate limit control */
+            uint64_t tm_now = rte_get_timer_cycles();
             if (config.rate_ms_reset && ((tm_now - rate_reset_tm) * 1000 / timer_hz >= config.rate_ms_reset)) {
                 wctx_int.rate_count = 0;
                 rate_reset_tm = tm_now;
             }
         }
-
         /* aggregate statistics from workers on other lcores */
         stat_msg_t *msgs[MSG_BURST_SIZE];
         uint32_t    msgs_avail = 0;
@@ -488,10 +494,14 @@ int main(const int argc, char *argv[])
                 rte_mempool_put(ctx_global.stat_pool, msgs[imsg]);
             }
         }
-
+        /* interactive statistic bar */
+        uint64_t tm_now = rte_get_timer_cycles();
         if ((tm_now - stat_report_tm) * 1000 / timer_hz >= config.state_ms_report) {
+            printf("\x1b[2K");
             printf(
-                "\r Aggregate: %'lu RX-p, %'lu RX-b, %'lu TX-p, %'lu TX-b, %'lu DX-p, %'lu DX-b",
+                "\r %'lu RX-pi, %'lu RX-bi, %'lu RX-p, %'lu RX-b, %'lu TX-p, %'lu TX-b, %'lu DX-p, %'lu DX-b",
+                stat_aggr.rx_packets - rx_packets_prev,
+                stat_aggr.rx_bytes - rx_bytes_prev,
                 stat_aggr.rx_packets,
                 stat_aggr.rx_bytes,
                 stat_aggr.tx_packets,
@@ -499,6 +509,8 @@ int main(const int argc, char *argv[])
                 stat_aggr.dx_packets,
                 stat_aggr.dx_bytes);
             fflush(stdout);
+            rx_packets_prev = stat_aggr.rx_packets;
+            rx_bytes_prev = stat_aggr.rx_bytes;
             stat_report_tm = rte_get_timer_cycles();
         } else  if ((wnp_rx == 0) && (msgs_avail == 0)) {
             rte_pause();
