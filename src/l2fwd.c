@@ -454,10 +454,19 @@ int main(const int argc, char *argv[])
     setlocale(LC_ALL, ""); /* make aggregation stat line beatiful */
     stat_msg_t stat_aggr = {0};
     uint64_t   stat_report_tm = rte_get_timer_cycles();
+    uint64_t   rate_reset_tm = stat_report_tm;
+    uint64_t   timer_hz = rte_get_timer_hz();
     while (!rte_atomic32_read(&shared_flags->quit)) {
+        uint64_t tm_now = rte_get_timer_cycles();
+
         if (config.work_at_main) {
             /* do worker job; it is save accumulate directly to main counters */
             wnp_rx = pkt_burst_process(&wctx, &wctx_int, &stat_aggr);
+            /* rate limit control */
+            if (config.rate_ms_reset && ((tm_now - rate_reset_tm) * 1000 / timer_hz >= config.rate_ms_reset)) {
+                wctx_int.rate_count = 0;
+                rate_reset_tm = tm_now;
+            }
         }
 
         /* aggregate statistics from workers on other lcores */
@@ -480,7 +489,7 @@ int main(const int argc, char *argv[])
             }
         }
 
-        if ((rte_get_timer_cycles() - stat_report_tm) * 1000 / rte_get_timer_hz() >= config.state_ms_report) {
+        if ((tm_now - stat_report_tm) * 1000 / timer_hz >= config.state_ms_report) {
             printf(
                 "\r Aggregate: %'lu RX-p, %'lu RX-b, %'lu TX-p, %'lu TX-b, %'lu DX-p, %'lu DX-b",
                 stat_aggr.rx_packets,
