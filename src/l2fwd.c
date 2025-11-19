@@ -298,19 +298,51 @@ void cleanup(const ctx_global_t *ctx)
 uint16_t pkt_burst_process(ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stat_msg_t *stat)
 {
     (void) ctx_int; (void) stat;
-    struct rte_mbuf *bufs[PKT_BURST_SIZE];
-    uint16_t np_rx = rte_eth_rx_burst(PORT_IN, ctx->worker_id, bufs, PKT_BURST_SIZE);
-    if (np_rx > 0) {
-        //printf("worker %u, lcore %u: %u packets read\n", ctx->worker_id, ctx->lcore_id, np_rx);
-        stat->rx_packets += np_rx;
-        stat->dx_packets += np_rx;
-        for (uint16_t i = 0; i < np_rx; i++) {
-            stat->rx_bytes += rte_pktmbuf_pkt_len(bufs[i]);
-            stat->dx_bytes += rte_pktmbuf_pkt_len(bufs[i]);
-            rte_pktmbuf_free(bufs[i]);
+    struct rte_mbuf *rx_bufs[PKT_BURST_SIZE];
+    struct rte_mbuf *tx_bufs[PKT_BURST_SIZE];
+
+    uint16_t nb_rx = rte_eth_rx_burst(PORT_IN, ctx->worker_id, rx_bufs, PKT_BURST_SIZE);
+    uint16_t nb_tx = 0;
+    if (nb_rx > 0) {
+        for (uint16_t i = 0; i < nb_rx; i++) {
+            stat->rx_packets++;
+            stat->rx_bytes += rte_pktmbuf_pkt_len(rx_bufs[i]);
+
+            /* drop non-ip packets */
+            uint16_t rx_drop = 0;
+            if (rte_pktmbuf_data_len(rx_bufs[i]) < sizeof(struct rte_ether_hdr)) {
+                rx_drop = 1;
+            } else {
+                struct rte_ether_hdr *eth_hdr = rte_pktmbuf_mtod(rx_bufs[i], struct rte_ether_hdr *);
+                if (eth_hdr->ether_type != rte_cpu_to_be_16(RTE_ETHER_TYPE_IPV4) &&
+                    eth_hdr->ether_type != rte_cpu_to_be_16(RTE_ETHER_TYPE_IPV6)
+                ) {
+                    rx_drop = 1;
+                }
+            }
+            if (rx_drop) {
+                stat->dx_packets++;
+                stat->dx_bytes += rte_pktmbuf_pkt_len(rx_bufs[i]);
+                rte_pktmbuf_free(rx_bufs[i]);
+                continue;
+            }
+            /* prepare to transmit */
+            stat->tx_packets++;
+            stat->tx_bytes += rte_pktmbuf_pkt_len(rx_bufs[i]);
+            tx_bufs[nb_tx++] = rx_bufs[i];
         }
     }
-    return np_rx;
+    if (nb_tx > 0) {
+        uint16_t nb_tx_real = rte_eth_tx_burst(PORT_OUT, ctx->worker_id, tx_bufs, nb_tx);
+        for (uint16_t i = nb_tx_real; i < nb_tx; i++) {
+            stat->tx_packets--;
+            stat->tx_bytes -= rte_pktmbuf_pkt_len(tx_bufs[i]);
+            stat->dx_packets++;
+            stat->dx_bytes += rte_pktmbuf_pkt_len(tx_bufs[i]);
+            rte_pktmbuf_free(tx_bufs[i]);
+        }
+    }
+    return nb_rx;
 }
 
 int worker_main(void *pctx)
