@@ -93,6 +93,7 @@ int initialize_aargs(config_t *config, int argc, char **argv)
         .state_ms_aggr = 10,
         .state_ms_report = 1000
     };
+    config->work_at_main = 1;
     (void) argc; (void) argv;
 
     return 0;
@@ -383,12 +384,11 @@ int main(const int argc, char *argv[])
     shared_flags_t  *shared_flags = &g_shared_flags_a[worker_id];
     ctx_worker_t     wctx = {0};
     ctx_worker_int_t wctx_int = {0};
-    stat_msg_t       wstat = {0};
     uint16_t         wnp_rx = 0;
     if (config.work_at_main) {
         wctx = (ctx_worker_t) {
             .worker_id = worker_id,
-            .lcore_id = lcore_id,
+            .lcore_id = rte_get_main_lcore(),
             .stat_mp = ctx_global.stat_pool,
             .stat_ring = ctx_global.stat_ring,
             .config = config,
@@ -396,27 +396,33 @@ int main(const int argc, char *argv[])
         printf("worker %u at main lcore %u start ... \n", wctx.worker_id, wctx.lcore_id);
     }
 
-    setlocale(LC_ALL, "");
+    setlocale(LC_ALL, ""); /* make aggregation stat line beatiful */
     stat_msg_t stat_aggr = {0};
     uint64_t   stat_report_tm = rte_get_timer_cycles();
     while (!rte_atomic32_read(&shared_flags->quit)) {
         if (config.work_at_main) {
-            wnp_rx = pkt_burst_process(&wctx, &wctx_int, &wstat);
+            /* do worker job; it is save accumulate directly to main counters */
+            wnp_rx = pkt_burst_process(&wctx, &wctx_int, &stat_aggr);
         }
+
+        /* aggregate statistics from workers on other lcores */
         stat_msg_t *msgs[MSG_BURST_SIZE];
         uint32_t    msgs_avail = 0;
-        uint32_t    msgs_received = rte_ring_dequeue_burst(
-            ctx_global.stat_ring, (void**)msgs, MSG_BURST_SIZE, &msgs_avail);
+        if (ctx_global.lcores_cnt > 1)
+        {
+            uint32_t    msgs_received = rte_ring_dequeue_burst(
+                ctx_global.stat_ring, (void**)msgs, MSG_BURST_SIZE, &msgs_avail);
 
-        for (size_t imsg = 0; imsg < msgs_received; imsg++) {
-            stat_aggr.rx_packets += msgs[imsg]->rx_packets;
-            stat_aggr.rx_bytes += msgs[imsg]->rx_bytes;
-            stat_aggr.tx_packets += msgs[imsg]->tx_packets;
-            stat_aggr.tx_bytes += msgs[imsg]->tx_bytes;
-            stat_aggr.dx_packets += msgs[imsg]->dx_packets;
-            stat_aggr.dx_bytes += msgs[imsg]->dx_bytes;
+            for (size_t imsg = 0; imsg < msgs_received; imsg++) {
+                stat_aggr.rx_packets += msgs[imsg]->rx_packets;
+                stat_aggr.rx_bytes += msgs[imsg]->rx_bytes;
+                stat_aggr.tx_packets += msgs[imsg]->tx_packets;
+                stat_aggr.tx_bytes += msgs[imsg]->tx_bytes;
+                stat_aggr.dx_packets += msgs[imsg]->dx_packets;
+                stat_aggr.dx_bytes += msgs[imsg]->dx_bytes;
 
-            rte_mempool_put(ctx_global.stat_pool, msgs[imsg]);
+                rte_mempool_put(ctx_global.stat_pool, msgs[imsg]);
+            }
         }
 
         if ((rte_get_timer_cycles() - stat_report_tm) * 1000 / rte_get_timer_hz() >= config.state_ms_report) {
@@ -435,7 +441,7 @@ int main(const int argc, char *argv[])
         }
     }
 
-    /* Waiting for workers */
+    /* Waiting for other lcores */
     RTE_LCORE_FOREACH_WORKER(lcore_id) {
         rte_eal_wait_lcore(lcore_id);
     }
