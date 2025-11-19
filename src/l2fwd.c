@@ -14,17 +14,25 @@
 #include <rte_mempool.h>
 #include <rte_lcore.h>
 
+#define PKT_BURST_SIZE  64
+#define MSG_BURST_SIZE  64
+#define FLT_ADDRA_SIZE 128
+#define PORT_IN          0
+#define PORT_OUT         1
+#define PORTS_CNT        2
+
 typedef struct config_s {
     bool             work_at_main;
-    uint16_t         filt_ipv4_cnt;
-    uint16_t         filt_ipv6_cnt;
-    uint32_t        *filt_ipv4;
-    struct in6_addr *filt_ipv6;
-    uint16_t         rate_linesize;
-    uint16_t         rate_watermark;
+    uint16_t         rate_sz_drop;
+    uint16_t         rate_sz_reset;
     uint16_t         rate_ms_reset;
     uint16_t         state_ms_aggr;
     uint16_t         state_ms_report;
+    uint16_t         filt_ipv4_cnt;
+    uint16_t         filt_ipv6_cnt;
+    uint32_t         filt_ipv4[FLT_ADDRA_SIZE];
+    struct in6_addr  filt_ipv6[FLT_ADDRA_SIZE];
+
 } config_t;
 
 typedef struct stats_msg_s {
@@ -43,8 +51,7 @@ typedef struct shared_flags_s {
 } __rte_cache_aligned shared_flags_t;
 
 typedef struct ctx_worker_int_s {
-    uint16_t  rate_linecount;
-    // rate_tm_start
+    uint16_t  rate_count;
 } ctx_worker_int_t;
 
 typedef struct ctx_worker_s {
@@ -63,12 +70,6 @@ typedef struct ctx_global_s {
     struct rte_mempool  *stat_pool;
     struct rte_ring     *stat_ring;
 } ctx_global_t;
-
-#define PKT_BURST_SIZE 64
-#define MSG_BURST_SIZE 64
-#define PORT_IN         0
-#define PORT_OUT        1
-#define PORTS_CNT       2
 
 static shared_flags_t *g_shared_flags_a;
 
@@ -308,19 +309,30 @@ uint16_t pkt_burst_process(ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stat_ms
             stat->rx_packets++;
             stat->rx_bytes += rte_pktmbuf_pkt_len(rx_bufs[i]);
 
-            /* drop non-ip packets */
-            uint16_t rx_drop = 0;
+            uint16_t mr_drop = 0;
+            /* non-ip packets */
             if (rte_pktmbuf_data_len(rx_bufs[i]) < sizeof(struct rte_ether_hdr)) {
-                rx_drop = 1;
+                mr_drop = 1;
             } else {
                 struct rte_ether_hdr *eth_hdr = rte_pktmbuf_mtod(rx_bufs[i], struct rte_ether_hdr *);
                 if (eth_hdr->ether_type != rte_cpu_to_be_16(RTE_ETHER_TYPE_IPV4) &&
                     eth_hdr->ether_type != rte_cpu_to_be_16(RTE_ETHER_TYPE_IPV6)
                 ) {
-                    rx_drop = 1;
+                    mr_drop = 1;
                 }
             }
-            if (rx_drop) {
+            /* rate limit */
+            if (ctx->config.rate_sz_drop) {
+                if (ctx->config.rate_sz_drop > ctx_int->rate_count) {
+                    ctx_int->rate_count++;
+                } else {
+                    mr_drop = 1;
+                }
+                if (ctx->config.rate_sz_reset && (ctx->config.rate_sz_reset <= ctx_int->rate_count)) {
+                    ctx_int->rate_count = 0;
+                }
+            }
+            if (mr_drop) {
                 stat->dx_packets++;
                 stat->dx_bytes += rte_pktmbuf_pkt_len(rx_bufs[i]);
                 rte_pktmbuf_free(rx_bufs[i]);
@@ -351,6 +363,8 @@ int worker_main(void *pctx)
     ctx_worker_int_t ctx_int = {0};
     stat_msg_t       stat_acc = { .worker_id = ctx.worker_id };
     uint64_t         stat_acc_tm = rte_get_timer_cycles();
+    uint64_t         rate_reset_tm = stat_acc_tm;
+    uint64_t         timer_hz = rte_get_timer_hz();
     shared_flags_t  *shared_flags = &g_shared_flags_a[ctx.worker_id];
     rte_free(pctx);
 
@@ -358,14 +372,22 @@ int worker_main(void *pctx)
 
     while (!rte_atomic32_read(&shared_flags->quit)) {
         uint16_t np_rx = pkt_burst_process(&ctx, &ctx_int, &stat_acc);
+        uint64_t tm_now = rte_get_timer_cycles();
 
-        if ((rte_get_timer_cycles() - stat_acc_tm) * 1000 / rte_get_timer_hz() >= ctx.config.state_ms_aggr) {
+        /* rate limit control */
+        if (ctx.config.rate_ms_reset && ((tm_now - rate_reset_tm) * 1000 / timer_hz >= ctx.config.rate_ms_reset)) {
+            ctx_int.rate_count = 0;
+            rate_reset_tm = tm_now;
+        }
+
+        /* send stat message to main lcore */
+        if ((tm_now - stat_acc_tm) * 1000 / timer_hz >= ctx.config.state_ms_aggr) {
             stat_msg_t *stat_msg;
             if (rte_mempool_get(ctx.stat_mp, (void**)&stat_msg) == 0) {
                 *stat_msg = stat_acc;
                 if (rte_ring_enqueue(ctx.stat_ring, stat_msg) == 0) {
                     stat_acc = (stat_msg_t) { .worker_id = ctx.worker_id };
-                    stat_acc_tm = rte_get_timer_cycles();
+                    stat_acc_tm = tm_now;
                 } else {
                     fprintf(stderr, "worker %u, lcore %u: can't enqueue stat message\n", ctx.worker_id, ctx.lcore_id);
                 }
@@ -373,6 +395,7 @@ int worker_main(void *pctx)
                 fprintf(stderr, "worker %u, lcore %u: can't get stat message from pool\n", ctx.worker_id, ctx.lcore_id);
             }
         }
+
         if (np_rx == 0) {
             rte_pause();
         }
