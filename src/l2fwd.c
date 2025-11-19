@@ -54,6 +54,8 @@ typedef struct ctx_worker_s {
 } ctx_worker_t;
 
 typedef struct ctx_global_s {
+    uint16_t             lcores_cnt;
+    uint16_t             workers_cnt;
     int                  sock_id;
     struct rte_mempool  *pack_pool;
     struct rte_mempool  *stat_pool;
@@ -61,6 +63,7 @@ typedef struct ctx_global_s {
 } ctx_global_t;
 
 #define PKT_BURST_SIZE 64
+#define MSG_BURST_SIZE 64
 #define PORT_IN         0
 #define PORT_OUT        1
 #define PORTS_CNT       2
@@ -74,8 +77,9 @@ void sigquit_handler(int signo, siginfo_t *info, void *context)
         printf("\nSignal %d received, preparing to exit...\n", signo);
 
         unsigned int lcore_id;
+        unsigned int lcore_idx = 0;
         RTE_LCORE_FOREACH(lcore_id) {
-            rte_atomic32_set(&g_shared_flags_a[lcore_id].quit, 1);
+            rte_atomic32_set(&g_shared_flags_a[lcore_idx++].quit, 1);
         }
     }
 }
@@ -99,45 +103,34 @@ int initialize_port(uint16_t port_id, ctx_global_t *ctx)
         fprintf(stderr, "can't get information about port %u: %s\n", port_id, rte_strerror(rte_errno));
         return -1;
     }
-    struct rte_eth_conf port_conf = {
+    /* basic configuration */
+    static struct rte_eth_conf port_conf = {
         .rxmode = {
-            .mq_mode        = RTE_ETH_MQ_RX_NONE,
-            .mtu            = RTE_ETHER_MAX_LEN,
-            .offloads       =
-                RTE_ETH_RX_OFFLOAD_CHECKSUM |
-                RTE_ETH_RX_OFFLOAD_IPV4_CKSUM |
-                RTE_ETH_RX_OFFLOAD_UDP_CKSUM  |
-                RTE_ETH_RX_OFFLOAD_TCP_CKSUM,
+            .mtu = RTE_ETHER_MAX_LEN,
+            .mq_mode = RTE_ETH_MQ_RX_RSS
+        },
+        .rx_adv_conf = {
+            .rss_conf = {
+                .rss_hf = RTE_ETH_RSS_IP | RTE_ETH_RSS_TCP | RTE_ETH_RSS_UDP,
+            },
         },
         .txmode = {
-            .mq_mode        = RTE_ETH_MQ_TX_NONE,
-            .offloads       =
-                RTE_ETH_TX_OFFLOAD_IPV4_CKSUM |
-                RTE_ETH_TX_OFFLOAD_UDP_CKSUM  |
-                RTE_ETH_TX_OFFLOAD_TCP_CKSUM,
-        },
-        .intr_conf = {
-            .lsc = 0,
+            .offloads = RTE_ETH_TX_OFFLOAD_IPV4_CKSUM | RTE_ETH_TX_OFFLOAD_UDP_CKSUM  | RTE_ETH_TX_OFFLOAD_TCP_CKSUM
         },
     };
-    port_conf.rxmode.offloads &= dev_info.rx_offload_capa;
-    port_conf.txmode.offloads &= dev_info.tx_offload_capa;
-
-    if (rte_eth_dev_configure(port_id, 1, 1, &port_conf) < 0) {
+    port_conf = (struct rte_eth_conf) { 0 };
+    if (rte_eth_dev_configure(port_id, ctx->workers_cnt, ctx->workers_cnt, &port_conf) < 0) {
         fprintf(stderr, "can't configure port %u: %s\n", port_id, rte_strerror(rte_errno));
         return -1;
     }
-
-    /* RX/TX queues depend on port id */
     // TODO: custom queue config ?
-    // TODO: address by worker id, not by lcore id
-    for (uint16_t iworker = 0; (port_id == PORT_IN) && (iworker < rte_lcore_count()); iworker++) {
+    for (uint16_t iworker = 0; (port_id == PORT_IN) && (iworker < ctx->workers_cnt); iworker++) {
         if (rte_eth_rx_queue_setup(port_id, iworker, 128, ctx->sock_id, NULL, ctx->pack_pool) < 0) {
             fprintf(stderr, "can't create RX queue on port %u: %s\n", port_id, rte_strerror(rte_errno));
             return -1;
         }
     }
-    for (uint16_t iworker = 0; (port_id == PORT_OUT) && (iworker < rte_lcore_count()); iworker++) {
+    for (uint16_t iworker = 0; (port_id == PORT_OUT) && (iworker < ctx->workers_cnt); iworker++) {
         if (rte_eth_tx_queue_setup(port_id, iworker, 256, ctx->sock_id, NULL) < 0) {
             fprintf(stderr, "can't create TX queue on port %u: %s\n", port_id, rte_strerror(rte_errno));
             return -1;
@@ -175,10 +168,7 @@ int initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
     }
 
     /* Validate ports */
-    if ((rte_eth_dev_count_avail() != PORTS_CNT) ||
-        (rte_eth_dev_is_valid_port(PORT_IN) != 0) ||
-        (rte_eth_dev_is_valid_port(PORT_OUT) != 0)
-        ) {
+    if (rte_eth_dev_count_avail() != PORTS_CNT) {
         fprintf(stderr, "Need 2 valid ports exactly\n");
         return -1;
     }
@@ -191,7 +181,9 @@ int initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
     }
 
     /* Validate lcores */
-    if ((rte_lcore_count() < 2 ) && !config->work_at_main) {
+    ctx->lcores_cnt = (uint16_t) rte_lcore_count();
+    ctx->workers_cnt = ctx->lcores_cnt - (config->work_at_main ? 0 : 1);
+    if (ctx->workers_cnt == 0) {
         fprintf(stderr, "At least one worker is expected. "
                         "Either increase the number of lcores or run with --work-at-main option\n");
         return -1;
@@ -215,7 +207,7 @@ int initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
     /* Initialize Packets Pool */
     ctx->pack_pool = rte_pktmbuf_pool_create(
         "PACK_POOL",
-        rte_lcore_count() * 4096, /* total elements  */
+        ctx->workers_cnt * 4096,  /* total elements  */
         256,                      /* per-lcore cache */
         0,
         RTE_MBUF_DEFAULT_BUF_SIZE,
@@ -226,7 +218,7 @@ int initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
         return -1;
     }
 
-    if (rte_lcore_count() > 1) {
+    if (ctx->lcores_cnt > 1) {
         /* Initialize Stats messages Pool and Ring, in order Main Core <- Workers communication */
         ctx->stat_pool = rte_mempool_create(
             "STAT_POOL",        /* name */
@@ -265,7 +257,7 @@ int initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
     }
 
     /* Setup quit signals processing */
-    g_shared_flags_a = rte_zmalloc(NULL, sizeof(shared_flags_t) * rte_lcore_count(), RTE_CACHE_LINE_SIZE);
+    g_shared_flags_a = rte_zmalloc(NULL, sizeof(shared_flags_t) * ctx->lcores_cnt, RTE_CACHE_LINE_SIZE);
 
     struct sigaction sa = {.sa_sigaction = sigquit_handler, .sa_flags = SA_SIGINFO};
     sigemptyset(&sa.sa_mask);
@@ -294,18 +286,17 @@ void cleanup(const ctx_global_t *ctx)
     rte_ring_free(ctx->stat_ring);
     rte_mempool_free(ctx->stat_pool);
     rte_mempool_free(ctx->pack_pool);
+    rte_free(g_shared_flags_a);
     rte_eal_cleanup();
 
     printf("EAL cleanup complete\n");
-
-    rte_free(g_shared_flags_a);
 }
 
 int pkt_burst_process(ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stats_msg_t *stats)
 {
     (void) ctx_int; (void) stats;
     struct rte_mbuf *bufs[PKT_BURST_SIZE];
-    const uint16_t np_rx = rte_eth_rx_burst(PORT_IN, 0, bufs, PKT_BURST_SIZE);
+    const uint16_t np_rx = rte_eth_rx_burst(PORT_IN, ctx->worker_id, bufs, PKT_BURST_SIZE);
     if (np_rx > 0) {
         printf("worker %u, lcore %u: %u packets read\n", ctx->worker_id, ctx->lcore_id, np_rx);
         for (uint16_t i = 0; i < np_rx; i++) {
@@ -323,6 +314,7 @@ int worker_main(void *ctx)
     shared_flags_t  *shared_flags = &g_shared_flags_a[wctx.worker_id];
     rte_free(ctx);
 
+    printf("worker %u at lcore %u start ... \n", wctx.worker_id, wctx.lcore_id);
     while (!rte_atomic32_read(&shared_flags->quit)) {
         pkt_burst_process(&wctx, &wctx_int, &wstats);
     }
@@ -374,6 +366,7 @@ int main(const int argc, char *argv[])
             .stat_ring = ctx_global.stat_ring,
             .config = config,
         };
+        printf("worker %u at main lcore %u start ... \n", wctx.worker_id, wctx.lcore_id);
     }
 
     while (!rte_atomic32_read(&shared_flags->quit)) {
