@@ -259,6 +259,7 @@ int initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
         ) {
         return -1;
     }
+    printf("EAL initialization complete\n");
 
     /* Setup quit signals processing */
     g_shared_flags_a = rte_zmalloc(NULL, sizeof(shared_flags_t) * ctx->lcores_cnt, RTE_CACHE_LINE_SIZE);
@@ -276,13 +277,14 @@ int initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
         fprintf(stderr, "\nCan't setup quit signals handlers: %s\n", strerror(errno));
         return -1;
     }
+    printf("SIGINT / SIGTERM / SIGHUP signals are awaiting to exit\n");
 
     return 0;
 }
 
 void cleanup(const ctx_global_t *ctx)
 {
-    printf("Cleaning up EAL...\n");
+    printf("Cleaning up EAL ...\n");
     for (int port = 0; port < PORTS_CNT; port++) {
         rte_eth_dev_stop(port);
         rte_eth_dev_close(port);
