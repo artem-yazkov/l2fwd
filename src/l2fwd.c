@@ -30,7 +30,7 @@ typedef struct config_s {
     uint16_t         state_ms_report;
     uint16_t         filt_ipv4_cnt;
     uint16_t         filt_ipv6_cnt;
-    uint32_t         filt_ipv4[FLT_ADDRA_SIZE];
+    struct in_addr   filt_ipv4[FLT_ADDRA_SIZE];
     struct in6_addr  filt_ipv6[FLT_ADDRA_SIZE];
 
 } config_t;
@@ -87,6 +87,16 @@ void sigquit_handler(int signo, siginfo_t *info, void *context)
     }
 }
 
+int compare_ipv4(const void *ip4_a, const void *ip4_b)
+{
+    return memcmp(ip4_a, ip4_b, 16);
+}
+
+int compare_ipv6(const void *ip6_a, const void *ip6_b)
+{
+    return memcmp(ip6_a, ip6_b, 16);
+}
+
 int initialize_aargs(config_t *config, int argc, char **argv)
 {
     *config = (config_t) {
@@ -96,6 +106,55 @@ int initialize_aargs(config_t *config, int argc, char **argv)
     };
     config->work_at_main = 1;
     (void) argc; (void) argv;
+
+    const char *ip_strings[] = {
+        "1.2.3.4", "4.3.2.1", "2.3.4.1", "1.4.3.2", "2.4.3.1", "3.4.3.2", "4.4.3.1", "3.3.4.2", NULL
+    };
+    const char *ip6_strings[] = {
+        "2001:db8:85a3::8a2e:370:7334",
+        "2001:db8:1234:5678:9abc:def0:1234:5678",
+        "2001:4860:4860::8888",
+        "2001:4860:4860:0000:0000:0000:0000:8888",
+        "2001:0db8:1234:5678:9abc:def0:1234:5678",
+        "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+        "2001:db8:1234:5678::1",
+        "2001:db8:1234:5678::a",
+        "2001:db8:1234:5677::1",
+        "2001:db8:1234:5679::1",
+        "fe80::1",
+        "::1",
+        "2001:db8:1234:5678::2",
+        "fd00:1234:5678::1",
+        NULL
+    };
+
+    for (int ia = 0; ip_strings[ia] && (config->filt_ipv4_cnt < FLT_ADDRA_SIZE); ia++) {
+        if (inet_pton(AF_INET, ip_strings[ia], &config->filt_ipv4[config->filt_ipv4_cnt]) != 1) {
+            fprintf(stderr, "incorrect IPv4 address%s\n", ip_strings[ia]);
+        } else {
+            config->filt_ipv4_cnt++;
+        }
+    }
+    for (int ia = 0; ip6_strings[ia] && (config->filt_ipv6_cnt < FLT_ADDRA_SIZE); ia++) {
+        if (inet_pton(AF_INET6, ip6_strings[ia], &config->filt_ipv6[config->filt_ipv6_cnt]) != 1) {
+            fprintf(stderr, "incorrect IPv6 address%s\n", ip6_strings[ia]);
+        } else {
+            config->filt_ipv6_cnt++;
+        }
+    }
+    qsort(&config->filt_ipv4, config->filt_ipv4_cnt, sizeof(config->filt_ipv4[0]), compare_ipv4);
+    qsort(&config->filt_ipv6, config->filt_ipv6_cnt, sizeof(config->filt_ipv6[0]), compare_ipv6);
+
+    for (int ia = 0; ia < config->filt_ipv4_cnt; ia++) {
+        char ip_str[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &config->filt_ipv4[ia], ip_str, INET_ADDRSTRLEN);
+        printf("IPv4 addr: %s\n", ip_str);
+    }
+    for (int ia = 0; ia < config->filt_ipv6_cnt; ia++) {
+        char ip_str[INET6_ADDRSTRLEN];
+        inet_ntop(AF_INET6, &config->filt_ipv6[ia], ip_str, INET6_ADDRSTRLEN);
+        printf("IPv6 addr: %s\n", ip_str);
+    }
 
     return 0;
 }
@@ -218,7 +277,7 @@ int initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
         ctx->sock_id
     );
     if (!ctx->pack_pool) {
-        fprintf(stderr, "RTE memory allocation failed: %s\n", rte_strerror(rte_errno));
+        fprintf(stderr, "RTE pool allocation failed: %s\n", rte_strerror(rte_errno));
         return -1;
     }
 
@@ -237,7 +296,7 @@ int initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
         );
 
         if (!ctx->stat_pool) {
-            fprintf(stderr, "RTE memory allocation failed: %s\n", rte_strerror(rte_errno));
+            fprintf(stderr, "RTE mempool allocation failed: %s\n", rte_strerror(rte_errno));
             return -1;
         }
 
@@ -248,7 +307,7 @@ int initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
             RING_F_SC_DEQ
         );
         if (!ctx->stat_ring) {
-            fprintf(stderr, "RTE memory allocation failed: %s\n", rte_strerror(rte_errno));
+            fprintf(stderr, "RTE ring allocation failed: %s\n", rte_strerror(rte_errno));
             return -1;
         }
     }
@@ -263,7 +322,10 @@ int initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
 
     /* Setup quit signals processing */
     g_shared_flags_a = rte_zmalloc(NULL, sizeof(shared_flags_t) * ctx->lcores_cnt, RTE_CACHE_LINE_SIZE);
-
+    if (!g_shared_flags_a){
+        fprintf(stderr, "RTE memory allocation failed: %s\n", rte_strerror(rte_errno));
+        return -1;
+    }
     struct sigaction sa = {.sa_sigaction = sigquit_handler, .sa_flags = SA_SIGINFO};
     sigemptyset(&sa.sa_mask);
     sigaddset(&sa.sa_mask, SIGINT);
@@ -298,6 +360,64 @@ void cleanup(const ctx_global_t *ctx)
     printf("EAL cleanup complete\n");
 }
 
+int pkt_process(struct rte_mbuf *pkt)
+{
+    // TODO: consider unlikely()
+
+    /* Assume that we have L2/L3 headers in first data segment */
+    if (rte_pktmbuf_data_len(pkt) < sizeof(struct rte_ether_hdr)) {
+        return -1;
+    }
+    struct rte_ether_hdr *eth_hdr = rte_pktmbuf_mtod(pkt, struct rte_ether_hdr *);
+    uint16_t ether_type = rte_be_to_cpu_16(eth_hdr->ether_type);
+    size_t   offset = sizeof(struct rte_ether_hdr);
+
+    if (ether_type == RTE_ETHER_TYPE_VLAN) {
+        /* Passthrough VLAN */
+        if (rte_pktmbuf_data_len(pkt) < (offset + sizeof(struct rte_vlan_hdr))) {
+            return -1;
+        }
+        struct rte_vlan_hdr *vlan_hdr = rte_pktmbuf_mtod_offset(pkt, struct rte_vlan_hdr *, offset);
+        ether_type = rte_be_to_cpu_16(vlan_hdr->eth_proto);
+        offset += sizeof(struct rte_vlan_hdr);
+    }
+
+    switch (ether_type) {
+        case RTE_ETHER_TYPE_IPV4:
+            {
+                if (rte_pktmbuf_data_len(pkt) < (offset + sizeof(struct rte_ipv4_hdr))) {
+                    return -1;
+                }
+                struct rte_ipv4_hdr *ipv4_hdr = rte_pktmbuf_mtod_offset(pkt, struct rte_ipv4_hdr *, offset);
+                if (ipv4_hdr->version_ihl != 0x45) {
+                    return -1;
+                }
+                /* source ipv4 filtration */
+                //  ipv4_hdr->src_addr;
+            }
+            break;
+        case RTE_ETHER_TYPE_IPV6:
+            {
+                if (rte_pktmbuf_data_len(pkt) < (offset + sizeof(struct rte_ipv6_hdr))) {
+                    return -1;
+                }
+                struct rte_ipv6_hdr *ipv6_hdr = rte_pktmbuf_mtod_offset(pkt, struct rte_ipv6_hdr *, offset);
+                if (ipv6_hdr->payload_len != htons(rte_pktmbuf_pkt_len(pkt) - offset)) {
+                    return -1;
+                }
+                /* source ipv6 filtration */
+                // ipv6_hdr->src_addr
+            }
+            break;
+        default:
+            /* non-ip packet */
+            return -1;
+    }
+    // TODO: dest MAC = PORT_OUT MAC
+
+    return 0;
+}
+
 uint16_t pkt_burst_process(ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stat_msg_t *stat)
 {
     (void) ctx_int; (void) stat;
@@ -311,20 +431,10 @@ uint16_t pkt_burst_process(ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stat_ms
             stat->rx_packets++;
             stat->rx_bytes += rte_pktmbuf_pkt_len(rx_bufs[i]);
 
-            uint16_t mr_drop = 0;
-            /* non-ip packets */
-            if (rte_pktmbuf_data_len(rx_bufs[i]) < sizeof(struct rte_ether_hdr)) {
-                mr_drop = 1;
-            } else {
-                struct rte_ether_hdr *eth_hdr = rte_pktmbuf_mtod(rx_bufs[i], struct rte_ether_hdr *);
-                if (eth_hdr->ether_type != rte_cpu_to_be_16(RTE_ETHER_TYPE_IPV4) &&
-                    eth_hdr->ether_type != rte_cpu_to_be_16(RTE_ETHER_TYPE_IPV6)
-                ) {
-                    mr_drop = 1;
-                }
-            }
+            uint16_t mr_drop = (pkt_process(rx_bufs[i]) < 0);
+
             /* rate limit */
-            if (ctx->config.rate_sz_drop) {
+            if (!mr_drop && ctx->config.rate_sz_drop) {
                 if (ctx->config.rate_sz_drop > ctx_int->rate_count) {
                     ctx_int->rate_count++;
                 } else {
@@ -338,12 +448,12 @@ uint16_t pkt_burst_process(ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stat_ms
                 stat->dx_packets++;
                 stat->dx_bytes += rte_pktmbuf_pkt_len(rx_bufs[i]);
                 rte_pktmbuf_free(rx_bufs[i]);
-                continue;
+            } else {
+                /* prepare to transmit */
+                stat->tx_packets++;
+                stat->tx_bytes += rte_pktmbuf_pkt_len(rx_bufs[i]);
+                tx_bufs[nb_tx++] = rx_bufs[i];
             }
-            /* prepare to transmit */
-            stat->tx_packets++;
-            stat->tx_bytes += rte_pktmbuf_pkt_len(rx_bufs[i]);
-            tx_bufs[nb_tx++] = rx_bufs[i];
         }
     }
     if (nb_tx > 0) {
@@ -420,6 +530,7 @@ int main(const int argc, char *argv[])
     RTE_LCORE_FOREACH_WORKER(lcore_id) {
         ctx_worker_t *worker_ctx = rte_zmalloc(NULL, sizeof(ctx_worker_t), 0);
         if (!worker_ctx) {
+            fprintf(stderr, "RTE Memory allocation failed: %s\n", rte_strerror(rte_errno));
             kill(getpid(), SIGTERM);
             break;
         }
@@ -431,6 +542,7 @@ int main(const int argc, char *argv[])
             .config = config,
         };
         if (rte_eal_remote_launch(worker_main, worker_ctx, lcore_id) < 0) {
+            fprintf(stderr, "RTE EAL Remote launch failed:: %s\n", rte_strerror(rte_errno));
             kill(getpid(), SIGTERM);
             break;
         }
@@ -456,7 +568,7 @@ int main(const int argc, char *argv[])
     printf("statistic bar legend:\n");
     printf("    RX/TX/DX - Receive/Transmit aka Forward/Drop\n");
     printf("    pi/bi - packets/bytes per interval (%u milliseconds)\n", config.state_ms_report);
-    printf("    p/b   - packets/bytes cummulative\n");
+    printf("    p/b   - packets/bytes cumulative\n");
     printf("press Ctrl-c to exit\n");
 
     setlocale(LC_ALL, ""); /* make aggregation stat line beatiful */
@@ -501,7 +613,7 @@ int main(const int argc, char *argv[])
         if ((tm_now - stat_report_tm) * 1000 / timer_hz >= config.state_ms_report) {
             printf("\x1b[2K");
             printf(
-                "\r %'lu RX-pi, %'lu RX-bi, %'lu RX-p, %'lu RX-b, %'lu TX-p, %'lu TX-b, %'lu DX-p, %'lu DX-b",
+                "\r %'lu RX-pi| %'lu RX-bi| %'lu RX-p| %'lu RX-b| %'lu TX-p| %'lu TX-b| %'lu DX-p| %'lu DX-b",
                 stat_aggr.rx_packets - rx_packets_prev,
                 stat_aggr.rx_bytes - rx_bytes_prev,
                 stat_aggr.rx_packets,
