@@ -57,18 +57,22 @@ typedef struct ctx_worker_int_s {
 typedef struct ctx_worker_s {
     uint16_t                worker_id;
     uint16_t                lcore_id;
+    struct rte_ether_addr   port_in_mac;
+    struct rte_ether_addr   port_out_mac;
     struct rte_mempool     *stat_mp;
     struct rte_ring        *stat_ring;
     config_t                config;
 } ctx_worker_t;
 
 typedef struct ctx_global_s {
-    uint16_t             lcores_cnt;
-    uint16_t             workers_cnt;
-    int                  sock_id;
-    struct rte_mempool  *pack_pool;
-    struct rte_mempool  *stat_pool;
-    struct rte_ring     *stat_ring;
+    uint16_t                workers_cnt;
+    uint16_t                lcores_cnt;
+    int                     sock_id;
+    struct rte_ether_addr   port_in_mac;
+    struct rte_ether_addr   port_out_mac;
+    struct rte_mempool     *pack_pool;
+    struct rte_mempool     *stat_pool;
+    struct rte_ring        *stat_ring;
 } ctx_global_t;
 
 static shared_flags_t *g_shared_flags_a;
@@ -89,7 +93,7 @@ void sigquit_handler(int signo, siginfo_t *info, void *context)
 
 int compare_ipv4(const void *ip4_a, const void *ip4_b)
 {
-    return memcmp(ip4_a, ip4_b, 16);
+    return memcmp(ip4_a, ip4_b, 4);
 }
 
 int compare_ipv6(const void *ip6_a, const void *ip6_b)
@@ -210,6 +214,12 @@ int initialize_port(uint16_t port_id, ctx_global_t *ctx)
         return -1;
     }
 
+    struct rte_ether_addr *mac_addr = (port_id == PORT_IN) ? &ctx->port_in_mac : &ctx->port_out_mac;
+    if (rte_eth_macaddr_get(port_id, mac_addr) < 0) {
+        fprintf(stderr, "can't get mac addr from port %u: %s\n", port_id, rte_strerror(rte_errno));
+        return -1;
+    }
+
     return 0;
 }
 
@@ -313,9 +323,7 @@ int initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
     }
 
     /* Initialize ports */
-    if ((initialize_port(PORT_IN, ctx) < 0) ||
-        (initialize_port(PORT_OUT,ctx) < 0)
-        ) {
+    if ((initialize_port(PORT_IN, ctx) < 0) || (initialize_port(PORT_OUT, ctx) < 0)) {
         return -1;
     }
     printf("EAL initialization complete\n");
@@ -363,6 +371,7 @@ void cleanup(const ctx_global_t *ctx)
 int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
 {
     // TODO: consider unlikely()
+    // TODO: proper IP headers validation
 
     /* Assume that we have L2/L3 headers places in first data segment */
     if (rte_pktmbuf_data_len(pkt) < sizeof(struct rte_ether_hdr)) {
@@ -388,6 +397,7 @@ int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
                 if (rte_pktmbuf_data_len(pkt) < (offset + sizeof(struct rte_ipv4_hdr))) {
                     return -1;
                 }
+                // TODO: should we check this ?
                 struct rte_ipv4_hdr *ipv4_hdr = rte_pktmbuf_mtod_offset(pkt, struct rte_ipv4_hdr *, offset);
                 if (ipv4_hdr->version_ihl != 0x45) {
                     return -1;
@@ -409,6 +419,7 @@ int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
                 if (rte_pktmbuf_data_len(pkt) < (offset + sizeof(struct rte_ipv6_hdr))) {
                     return -1;
                 }
+                // TODO: should we check this ?
                 struct rte_ipv6_hdr *ipv6_hdr = rte_pktmbuf_mtod_offset(pkt, struct rte_ipv6_hdr *, offset);
                 if (ipv6_hdr->payload_len != htons(rte_pktmbuf_pkt_len(pkt) - offset)) {
                     return -1;
@@ -429,7 +440,12 @@ int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
             /* non-ip packet */
             return -1;
     }
-    // TODO: dest MAC = PORT_OUT MAC
+
+    /* modify Packet Source MAC to Output Port MAC */
+    // TODO: check/explain this
+    if (rte_is_same_ether_addr(&ctx->port_in_mac, &eth_hdr->dst_addr)) {
+        rte_ether_addr_copy(&ctx->port_out_mac, &eth_hdr->src_addr);
+    }
 
     return 0;
 }
@@ -553,6 +569,8 @@ int main(const int argc, char *argv[])
         *worker_ctx = (ctx_worker_t) {
             .worker_id = worker_id,
             .lcore_id = lcore_id,
+            .port_in_mac = ctx_global.port_in_mac,
+            .port_out_mac = ctx_global.port_out_mac,
             .stat_mp = ctx_global.stat_pool,
             .stat_ring = ctx_global.stat_ring,
             .config = config,
@@ -574,6 +592,8 @@ int main(const int argc, char *argv[])
         wctx = (ctx_worker_t) {
             .worker_id = worker_id,
             .lcore_id = rte_get_main_lcore(),
+            .port_in_mac = ctx_global.port_in_mac,
+            .port_out_mac = ctx_global.port_out_mac,
             .stat_mp = ctx_global.stat_pool,
             .stat_ring = ctx_global.stat_ring,
             .config = config,
