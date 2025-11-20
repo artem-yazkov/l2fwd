@@ -360,11 +360,11 @@ void cleanup(const ctx_global_t *ctx)
     printf("EAL cleanup complete\n");
 }
 
-int pkt_process(struct rte_mbuf *pkt)
+int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
 {
     // TODO: consider unlikely()
 
-    /* Assume that we have L2/L3 headers in first data segment */
+    /* Assume that we have L2/L3 headers places in first data segment */
     if (rte_pktmbuf_data_len(pkt) < sizeof(struct rte_ether_hdr)) {
         return -1;
     }
@@ -393,7 +393,15 @@ int pkt_process(struct rte_mbuf *pkt)
                     return -1;
                 }
                 /* source ipv4 filtration */
-                //  ipv4_hdr->src_addr;
+                if (ctx->config.filt_ipv4_cnt &&
+                    bsearch(
+                        &ipv4_hdr->src_addr,
+                        ctx->config.filt_ipv4,
+                        ctx->config.filt_ipv4_cnt,
+                        sizeof(ctx->config.filt_ipv4[0]),
+                        compare_ipv4) != NULL) {
+                    return -1;
+                }
             }
             break;
         case RTE_ETHER_TYPE_IPV6:
@@ -406,7 +414,15 @@ int pkt_process(struct rte_mbuf *pkt)
                     return -1;
                 }
                 /* source ipv6 filtration */
-                // ipv6_hdr->src_addr
+                if (ctx->config.filt_ipv6_cnt &&
+                    bsearch(
+                        &ipv6_hdr->src_addr,
+                        ctx->config.filt_ipv6,
+                        ctx->config.filt_ipv6_cnt,
+                        sizeof(ctx->config.filt_ipv6[0]),
+                        compare_ipv6) != NULL) {
+                    return -1;
+                }
             }
             break;
         default:
@@ -431,7 +447,7 @@ uint16_t pkt_burst_process(ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stat_ms
             stat->rx_packets++;
             stat->rx_bytes += rte_pktmbuf_pkt_len(rx_bufs[i]);
 
-            uint16_t mr_drop = (pkt_process(rx_bufs[i]) < 0);
+            uint16_t mr_drop = (pkt_process(ctx, rx_bufs[i]) < 0);
 
             /* rate limit */
             if (!mr_drop && ctx->config.rate_sz_drop) {
