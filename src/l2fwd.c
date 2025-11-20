@@ -22,27 +22,26 @@
 #define PORTS_CNT        2
 
 typedef struct config_s {
-    bool             work_at_main;
-    uint16_t         rate_sz_drop;
-    uint16_t         rate_sz_reset;
-    uint16_t         rate_ms_reset;
-    uint16_t         state_ms_aggr;
-    uint16_t         state_ms_report;
-    uint16_t         filt_ipv4_cnt;
-    uint16_t         filt_ipv6_cnt;
-    struct in_addr   filt_ipv4[FLT_ADDRA_SIZE];
-    struct in6_addr  filt_ipv6[FLT_ADDRA_SIZE];
-
+    bool            work_at_main;
+    uint16_t        rate_sz_drop;
+    uint16_t        rate_sz_reset;
+    uint16_t        rate_ms_reset;
+    uint16_t        state_ms_aggr;
+    uint16_t        state_ms_report;
+    uint16_t        filt_ipv4_cnt;
+    uint16_t        filt_ipv6_cnt;
+    struct in_addr  filt_ipv4[FLT_ADDRA_SIZE];
+    struct in6_addr filt_ipv6[FLT_ADDRA_SIZE];
 } config_t;
 
 typedef struct stats_msg_s {
-    uint64_t rx_packets;
-    uint64_t tx_packets;
-    uint64_t rx_bytes;
-    uint64_t tx_bytes;
-    uint64_t dx_packets;
-    uint64_t dx_bytes;
-    uint16_t worker_id;
+    uint64_t        rx_packets;
+    uint64_t        tx_packets;
+    uint64_t        rx_bytes;
+    uint64_t        tx_bytes;
+    uint64_t        dx_packets;
+    uint64_t        dx_bytes;
+    uint16_t        worker_id;
 } stat_msg_t;
 
 typedef struct shared_flags_s {
@@ -51,7 +50,7 @@ typedef struct shared_flags_s {
 } __rte_cache_aligned shared_flags_t;
 
 typedef struct ctx_worker_int_s {
-    uint16_t  rate_count;
+    uint16_t        rate_count;
 } ctx_worker_int_t;
 
 typedef struct ctx_worker_s {
@@ -373,7 +372,7 @@ int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
     // TODO: consider unlikely()
     // TODO: proper IP headers validation
 
-    /* Assume that we have L2/L3 headers places in first data segment */
+    /* Assume that we have L2/L3 headers places in the first data segment */
     if (rte_pktmbuf_data_len(pkt) < sizeof(struct rte_ether_hdr)) {
         return -1;
     }
@@ -524,7 +523,7 @@ int worker_main(void *pctx)
             rate_reset_tm = tm_now;
         }
 
-        /* send stat message to main lcore */
+        /* send the stat message to main lcore */
         if ((tm_now - stat_acc_tm) * 1000 / timer_hz >= ctx.config.state_ms_aggr) {
             stat_msg_t *stat_msg;
             if (rte_mempool_get(ctx.stat_mp, (void**)&stat_msg) == 0) {
@@ -616,7 +615,7 @@ int main(const int argc, char *argv[])
     uint64_t   timer_hz = rte_get_timer_hz();
     while (!rte_atomic32_read(&shared_flags->quit)) {
         if (config.work_at_main) {
-            /* do worker job; it is save accumulate directly to main counters */
+            /* do the worker job; it is safe to accumulate directly to main counters */
             wnp_rx = pkt_burst_process(&wctx, &wctx_int, &stat_aggr);
             /* rate limit control */
             uint64_t tm_now = rte_get_timer_cycles();
