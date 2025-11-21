@@ -1,7 +1,9 @@
+#include <getopt.h>
 #include <locale.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 #include <unistd.h>
 #include <netinet/in.h>
 
@@ -16,25 +18,58 @@
 
 #define PKT_BURST_SIZE  64
 #define MSG_BURST_SIZE  64
-#define FLT_ADDRA_SIZE 128
 #define PORT_IN          0
 #define PORT_OUT         1
 #define PORTS_CNT        2
 
+#ifndef EXE_NAME
+#   define EXE_NAME "l2fwd"
+#endif
+
+#define STRINGIFY(x) #x
+#define TO_STRING(x) STRINGIFY(x)
+
+#define CFG_MINV_CORE_QUEUES    1
+#define CFG_MAXV_CORE_QUEUES    16
+#define CFG_DFLT_CORE_QUEUES    1
+
+#define CFG_MINV_RATE_SZ_DROP   0
+#define CFG_MAXV_RATE_SZ_DROP   10000
+#define CFG_DFLT_RATE_SZ_DROP   0
+
+#define CFG_MINV_RATE_SZ_RESET  0
+#define CFG_MAXV_RATE_SZ_RESET  10000
+#define CFG_DFLT_RATE_SZ_RESET  0
+
+#define CFG_MINV_RATE_MS_RESET  0
+#define CFG_MAXV_RATE_MS_RESET  60000
+#define CFG_DFLT_RATE_MS_RESET  0
+
+#define CFG_MINV_STAT_MS_AGGR   1
+#define CFG_MAXV_STAT_MS_AGGR   1000
+#define CFG_DFLT_STAT_MS_AGGR   10
+
+#define CFG_MINV_STAT_MS_REPO   1
+#define CFG_MAXV_STAT_MS_REPO   60000
+#define CFG_DFLT_STAT_MS_REPO   1000
+
+#define CFG_MAXV_FILT_IP        128
+
 typedef struct config_s {
     bool            work_at_main;
+    uint16_t        core_queues;
     uint16_t        rate_sz_drop;
     uint16_t        rate_sz_reset;
     uint16_t        rate_ms_reset;
-    uint16_t        state_ms_aggr;
-    uint16_t        state_ms_report;
+    uint16_t        stat_ms_aggr;
+    uint16_t        stat_ms_repo;
     uint16_t        filt_ipv4_cnt;
     uint16_t        filt_ipv6_cnt;
-    struct in_addr  filt_ipv4[FLT_ADDRA_SIZE];
-    struct in6_addr filt_ipv6[FLT_ADDRA_SIZE];
+    struct in_addr  filt_ipv4[CFG_MAXV_FILT_IP];
+    struct in6_addr filt_ipv6[CFG_MAXV_FILT_IP];
 } config_t;
 
-typedef struct stats_msg_s {
+typedef struct stat_msg_s {
     uint64_t        rx_packets;
     uint64_t        tx_packets;
     uint64_t        rx_bytes;
@@ -55,7 +90,8 @@ typedef struct ctx_worker_int_s {
 
 typedef struct ctx_worker_s {
     uint16_t                worker_id;
-    uint16_t                lcore_id;
+    uint16_t                core_id;
+    uint16_t                core_queues;
     struct rte_ether_addr   port_in_mac;
     struct rte_ether_addr   port_out_mac;
     struct rte_mempool     *stat_mp;
@@ -100,13 +136,231 @@ int compare_ipv6(const void *ip6_a, const void *ip6_b)
     return memcmp(ip6_a, ip6_b, 16);
 }
 
-int initialize_aargs(config_t *config, int argc, char **argv)
+void cmdline_show_help(void)
+{
+    static char *help[] = {
+        "Usage: ",
+        "    " EXE_NAME " [EAL options] -- [Application options]",
+        "Show detailed list of EAL options:",
+        "    " EXE_NAME " --help",
+        "Application options:",
+        "    --help (-h)                : Show this help message",
+        "    --work-at-main (-w)        : Do worker job on main lcore (default: off)",
+        "    --core-queues (-q) <int>   : Work with <int> rx/tx queues per lcore"
+                                        " (allowed range: " TO_STRING(CFG_MINV_CORE_QUEUES)
+                                        ".." TO_STRING(CFG_MAXV_CORE_QUEUES)
+                                        ", default: " TO_STRING(CFG_DFLT_CORE_QUEUES) ")",
+
+        "    --rate-sz-drop (-d) <int>  : Rate Limit DROP watermark, in packets count"
+                                        " (allowed range: " TO_STRING(CFG_MINV_RATE_SZ_DROP)
+                                        ".." TO_STRING(CFG_MAXV_RATE_SZ_DROP)
+                                        ", default: " TO_STRING(CFG_DFLT_RATE_SZ_DROP) ")",
+
+        "    --rate-sz-reset (-r) <int> : Rate Limit RESET watermark, in packets count"
+                                        " (allowed range: " TO_STRING(CFG_MINV_RATE_SZ_RESET)
+                                        ".." TO_STRING(CFG_MAXV_RATE_SZ_RESET)
+                                        ", default: " TO_STRING(CFG_DFLT_RATE_SZ_RESET) ")",
+
+        "    --rate-ms-reset (-R) <int> : Rate Limit RESET watermark, in milliseconds"
+                                        " (allowed range: " TO_STRING(CFG_MINV_RATE_MS_RESET)
+                                        ".." TO_STRING(CFG_MAXV_RATE_MS_RESET)
+                                        ", default: " TO_STRING(CFG_DFLT_RATE_MS_RESET) ")",
+
+        "    --stat-ms-aggr (-s) <int>  : Statistics Aggregation interval, in milliseconds"
+                                        " (allowed range: " TO_STRING(CFG_MINV_STAT_MS_AGGR)
+                                        ".." TO_STRING(CFG_MAXV_STAT_MS_AGGR)
+                                        ", default: " TO_STRING(CFG_DFLT_STAT_MS_AGGR) ")",
+
+        "    --stat-ms-repo (-S) <int>  : Statistics Report interval, in milliseconds"
+                                        " (allowed range: " TO_STRING(CFG_MINV_STAT_MS_REPO)
+                                        ".." TO_STRING(CFG_MAXV_STAT_MS_REPO)
+                                        ", default: " TO_STRING(CFG_DFLT_STAT_MS_REPO) ")",
+
+        "    --ipv4-filter (-i) <str>   : Filtration list of ipv4 addresses, space-separated"
+                                        "; up to " TO_STRING(CFG_MAXV_FILT_IP) " items"
+                                        ", default: none",
+
+        "    --ipv6-filter (-I) <str>   : Filtration list of ipv6 addresses, space-separated"
+                                        "; up to " TO_STRING(CFG_MAXV_FILT_IP) " items"
+                                        ", default: none",
+        "", NULL
+    };
+
+    for (int iline = 0; help[iline]; iline++) {
+        printf("%s\n", help[iline]);
+    }
+}
+
+int cmdline_parse_stou16(char *optval, char *optname, uint16_t *val, uint16_t minv, uint16_t maxv)
+{
+    char *endptr;
+    errno = 0;
+    unsigned long v = strtoul(optval, &endptr, 10);
+    if ((errno == ERANGE) || (*endptr != '\0') || (v < minv) || (v > maxv)) {
+        fprintf(stderr, "incorrect %s value: %s (should be unsigned integer in range %u..%u)\n",
+            optname, optval, minv, maxv);
+        return -1;
+    }
+    *val = (uint16_t) v;
+    return 0;
+
+}
+
+int cmdline_parse_ip(char *optval, char *optname, int af_family, void *buf_list, uint16_t *ip_cnt)
+{
+    char *ip_line = strdup(optval);
+    if (!ip_line) {
+        fprintf(stderr, "memory allocation error\n");
+        return -1;
+    }
+    char *ip_str = strtok(ip_line, " ");
+
+    while (ip_str) {
+        if (*ip_cnt >= CFG_MAXV_FILT_IP) {
+            fprintf(stderr, "%s: overflow IPv%u array\n", optname, ((af_family == AF_INET) ? 4 : 6));
+            break;
+        }
+        struct in_addr *buf_ip4 = buf_list;
+        struct in6_addr *buf_ip6 = buf_list;
+        if (inet_pton(af_family, ip_str,
+                    ((af_family == AF_INET) ? (void *)&buf_ip4[*ip_cnt] : (void *)&buf_ip6[*ip_cnt])) != 1) {
+            fprintf(stderr, "%s: incorrect IPv%u address: %s\n", optname, ((af_family == AF_INET) ? 4 : 6), ip_str);
+            break;
+        }
+        ip_str = strtok(NULL, " ");
+        *ip_cnt += 1;
+    }
+    free(ip_line);
+    return ip_str ? -1 : 0; /* ip_str can point to freed memory, still legal to check */
+}
+
+
+int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
 {
     *config = (config_t) {
-        .rate_ms_reset = 10,
-        .state_ms_aggr = 10,
-        .state_ms_report = 1000
+        .core_queues = CFG_DFLT_CORE_QUEUES,
+        .rate_sz_drop = CFG_DFLT_RATE_SZ_DROP,
+        .rate_sz_reset = CFG_DFLT_RATE_SZ_RESET,
+        .rate_ms_reset = CFG_MINV_RATE_MS_RESET,
+        .stat_ms_aggr = CFG_DFLT_STAT_MS_AGGR,
+        .stat_ms_repo = CFG_DFLT_STAT_MS_REPO
     };
+    int iarg = 1;
+    for (; (iarg < argc) && ((strlen(argv[iarg]) != 2) || strcmp(argv[iarg], "--")); iarg++);
+    if (iarg >= argc - 1) {
+        printf("no Application arguments found. Work with default values\n");
+        return 0;
+    }
+
+    char *shortopts = "hwq:d:r:R:s:S:i:I:";
+    struct option longopts[] = {
+        {"help",            no_argument,       NULL, 'h'},
+        {"work-at-main",    no_argument,       NULL, 'w'},
+        {"core-queues",     required_argument, NULL, 'q'},
+        {"rate-sz-drop",    required_argument, NULL, 'd'},
+        {"rate-sz-reset",   required_argument, NULL, 'r'},
+        {"rate-ms-reset",   required_argument, NULL, 'R'},
+        {"stat-ms-aggr",    required_argument, NULL, 's'},
+        {"stat-ms-repo",    required_argument, NULL, 'S'},
+        {"ipv4-filter",     required_argument, NULL, 'i'},
+        {"ipv6-filter",     required_argument, NULL, 'I'},
+        {NULL,              0,                 NULL,  0}
+    };
+
+    opterr = 0;
+    int   opt, optindex;
+    while ((opt = getopt_long(argc - iarg, argv + iarg, shortopts, longopts, &optindex)) != -1) {
+        switch(opt) {
+        case 'h':
+            *fl_help = true;
+            return 0;
+        case 'w':
+            config->work_at_main = 1;
+            break;
+        case 'q':
+            if (cmdline_parse_stou16(optarg, "--core-queues",
+                    &config->core_queues, CFG_MINV_CORE_QUEUES, CFG_MAXV_CORE_QUEUES) < 0) {
+                return -1;
+            }
+            break;
+        case 'd':
+            if (cmdline_parse_stou16(optarg, "--rate-sz-drop",
+                    &config->rate_sz_drop, CFG_MINV_RATE_SZ_DROP, CFG_MAXV_RATE_SZ_DROP) < 0) {
+                return -1;
+            }
+            break;
+        case 'r':
+            if (cmdline_parse_stou16(optarg, "--rate-sz-reset",
+                    &config->rate_sz_reset, CFG_MINV_RATE_SZ_RESET, CFG_MAXV_RATE_SZ_RESET) < 0) {
+                return -1;
+            }
+            break;
+        case 'R':
+            if (cmdline_parse_stou16(optarg, "--rate-ms-reset",
+                    &config->rate_ms_reset, CFG_MINV_RATE_MS_RESET, CFG_MAXV_RATE_MS_RESET) < 0) {
+                return -1;
+            }
+            break;
+        case 's':
+            if (cmdline_parse_stou16(optarg, "--stat-ms-aggr",
+                    &config->stat_ms_aggr, CFG_MINV_STAT_MS_AGGR, CFG_MAXV_STAT_MS_AGGR) < 0) {
+                return -1;
+            }
+            break;
+        case 'S':
+            if (cmdline_parse_stou16(optarg, "--stat-ms-repo",
+                    &config->stat_ms_repo, CFG_MINV_STAT_MS_REPO, CFG_MAXV_STAT_MS_REPO) < 0) {
+                return -1;
+            }
+            break;
+        case 'i':
+            if (cmdline_parse_ip(optarg, "--ipv4-filter",
+                    AF_INET, config->filt_ipv4, &config->filt_ipv4_cnt) < 0) {
+                return -1;
+            }
+            break;
+        case 'I':
+            if (cmdline_parse_ip(optarg, "--ipv6-filter",
+                    AF_INET6, (void **)&config->filt_ipv6, &config->filt_ipv6_cnt) < 0) {
+                return -1;
+            }
+            break;
+        case '?':
+        default :
+            fprintf(stderr, "unexpected application option: %s\n", argv[optind]);
+            fprintf(stderr, "more information: \n");
+            fprintf(stderr, "    " EXE_NAME " -- --help\n");
+            return -1;
+        }
+    }
+#if 0
+    fprintf(stdout, "    work-at-main: %u\n", config->work_at_main);
+    fprintf(stdout, "    core-queues: %u\n", config->core_queues);
+    fprintf(stdout, "    rate-sz-drop: %u\n", config->rate_sz_drop);
+    fprintf(stdout, "    rate-sz-reset: %u\n", config->rate_sz_reset);
+    fprintf(stdout, "    rate-ms-reset: %u\n", config->rate_ms_reset);
+    fprintf(stdout, "    stat-ms-aggr: %u\n", config->stat_ms_aggr);
+    fprintf(stdout, "    stat-ms-repo: %u\n", config->stat_ms_repo);
+    fprintf(stdout, "    filt_ipv4_cnt: %u\n", config->filt_ipv4_cnt);
+    fprintf(stdout, "    filt_ipv6_cnt: %u\n", config->filt_ipv6_cnt);
+
+    qsort(&config->filt_ipv4, config->filt_ipv4_cnt, sizeof(config->filt_ipv4[0]), compare_ipv4);
+    qsort(&config->filt_ipv6, config->filt_ipv6_cnt, sizeof(config->filt_ipv6[0]), compare_ipv6);
+
+    for (int ia = 0; ia < config->filt_ipv4_cnt; ia++) {
+        char ip_str[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &config->filt_ipv4[ia], ip_str, INET_ADDRSTRLEN);
+        printf("IPv4 addr: %s\n", ip_str);
+    }
+    for (int ia = 0; ia < config->filt_ipv6_cnt; ia++) {
+        char ip_str[INET6_ADDRSTRLEN];
+        inet_ntop(AF_INET6, &config->filt_ipv6[ia], ip_str, INET6_ADDRSTRLEN);
+        printf("IPv6 addr: %s\n", ip_str);
+    }
+    return 0;
+#endif
+    return 0;
+#if 0
     config->work_at_main = 1;
     (void) argc; (void) argv;
 
@@ -130,36 +384,7 @@ int initialize_aargs(config_t *config, int argc, char **argv)
         "fd00:1234:5678::1",
         NULL
     };
-
-    for (int ia = 0; ip_strings[ia] && (config->filt_ipv4_cnt < FLT_ADDRA_SIZE); ia++) {
-        if (inet_pton(AF_INET, ip_strings[ia], &config->filt_ipv4[config->filt_ipv4_cnt]) != 1) {
-            fprintf(stderr, "incorrect IPv4 address%s\n", ip_strings[ia]);
-        } else {
-            config->filt_ipv4_cnt++;
-        }
-    }
-    for (int ia = 0; ip6_strings[ia] && (config->filt_ipv6_cnt < FLT_ADDRA_SIZE); ia++) {
-        if (inet_pton(AF_INET6, ip6_strings[ia], &config->filt_ipv6[config->filt_ipv6_cnt]) != 1) {
-            fprintf(stderr, "incorrect IPv6 address%s\n", ip6_strings[ia]);
-        } else {
-            config->filt_ipv6_cnt++;
-        }
-    }
-    qsort(&config->filt_ipv4, config->filt_ipv4_cnt, sizeof(config->filt_ipv4[0]), compare_ipv4);
-    qsort(&config->filt_ipv6, config->filt_ipv6_cnt, sizeof(config->filt_ipv6[0]), compare_ipv6);
-
-    for (int ia = 0; ia < config->filt_ipv4_cnt; ia++) {
-        char ip_str[INET_ADDRSTRLEN];
-        inet_ntop(AF_INET, &config->filt_ipv4[ia], ip_str, INET_ADDRSTRLEN);
-        printf("IPv4 addr: %s\n", ip_str);
-    }
-    for (int ia = 0; ia < config->filt_ipv6_cnt; ia++) {
-        char ip_str[INET6_ADDRSTRLEN];
-        inet_ntop(AF_INET6, &config->filt_ipv6[ia], ip_str, INET6_ADDRSTRLEN);
-        printf("IPv6 addr: %s\n", ip_str);
-    }
-
-    return 0;
+#endif
 }
 
 int initialize_port(uint16_t port_id, ctx_global_t *ctx)
@@ -222,20 +447,11 @@ int initialize_port(uint16_t port_id, ctx_global_t *ctx)
     return 0;
 }
 
-int initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
+int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
 {
-    int ret = 0;
-
     /* RTE EAL Init */
-    if ((ret = rte_eal_init(argc, argv)) < 0) {
+    if (rte_eal_init(argc, argv) < 0) {
         fprintf(stderr, "EAL initialization failed: %s\n", rte_strerror(rte_errno));
-        return -1;
-    }
-
-    /* Parse application arguments */
-    argc -= ret;
-    argv += ret;
-    if ((ret = initialize_aargs(config, argc, argv)) < 0) {
         return -1;
     }
 
@@ -351,7 +567,7 @@ int initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
     return 0;
 }
 
-void cleanup(const ctx_global_t *ctx)
+void eal_cleanup(const ctx_global_t *ctx)
 {
     printf("Cleaning up EAL ...\n");
     for (int port = 0; port < PORTS_CNT; port++) {
@@ -454,7 +670,7 @@ uint16_t pkt_burst_process(ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stat_ms
     (void) ctx_int; (void) stat;
     struct rte_mbuf *rx_bufs[PKT_BURST_SIZE];
     struct rte_mbuf *tx_bufs[PKT_BURST_SIZE];
-
+    // TODO: Prefetch technique ?
     uint16_t nb_rx = rte_eth_rx_burst(PORT_IN, ctx->worker_id, rx_bufs, PKT_BURST_SIZE);
     uint16_t nb_tx = 0;
     if (nb_rx > 0) {
@@ -511,7 +727,7 @@ int worker_main(void *pctx)
     shared_flags_t  *shared_flags = &g_shared_flags_a[ctx.worker_id];
     rte_free(pctx);
 
-    printf("worker %u at lcore %u start ... \n", ctx.worker_id, ctx.lcore_id);
+    printf("worker %u at lcore %u start ... \n", ctx.worker_id, ctx.core_id);
 
     while (!rte_atomic32_read(&shared_flags->quit)) {
         uint16_t np_rx = pkt_burst_process(&ctx, &ctx_int, &stat_acc);
@@ -524,7 +740,7 @@ int worker_main(void *pctx)
         }
 
         /* send the stat message to main lcore */
-        if ((tm_now - stat_acc_tm) * 1000 / timer_hz >= ctx.config.state_ms_aggr) {
+        if ((tm_now - stat_acc_tm) * 1000 / timer_hz >= ctx.config.stat_ms_aggr) {
             stat_msg_t *stat_msg;
             if (rte_mempool_get(ctx.stat_mp, (void**)&stat_msg) == 0) {
                 *stat_msg = stat_acc;
@@ -532,10 +748,10 @@ int worker_main(void *pctx)
                     stat_acc = (stat_msg_t) { .worker_id = ctx.worker_id };
                     stat_acc_tm = tm_now;
                 } else {
-                    fprintf(stderr, "worker %u, lcore %u: can't enqueue stat message\n", ctx.worker_id, ctx.lcore_id);
+                    fprintf(stderr, "worker %u, lcore %u: can't enqueue stat message\n", ctx.worker_id, ctx.core_id);
                 }
             } else {
-                fprintf(stderr, "worker %u, lcore %u: can't get stat message from pool\n", ctx.worker_id, ctx.lcore_id);
+                fprintf(stderr, "worker %u, lcore %u: can't get stat message from pool\n", ctx.worker_id, ctx.core_id);
             }
         }
 
@@ -551,10 +767,23 @@ int main(const int argc, char *argv[])
 {
     config_t config = {0};
     ctx_global_t ctx_global = {0};
-    if (initialize(&ctx_global, &config, argc, argv) < 0) {
-        cleanup(&ctx_global);
+
+    /* Parse application arguments */
+    bool fl_help = false;
+    if ((cmdline_parse(argc, argv, &config, &fl_help)) < 0) {
         return -1;
     }
+    if (fl_help) {
+        cmdline_show_help();
+        return 0;
+    }
+
+    /* Initialize EAL */
+    if (eal_initialize(&ctx_global, &config, argc, argv) < 0) {
+        eal_cleanup(&ctx_global);
+        return -1;
+    }
+
     /* Spawn workers */
     unsigned int worker_id = 0;
     unsigned int lcore_id;
@@ -567,7 +796,7 @@ int main(const int argc, char *argv[])
         }
         *worker_ctx = (ctx_worker_t) {
             .worker_id = worker_id,
-            .lcore_id = lcore_id,
+            .core_id = lcore_id,
             .port_in_mac = ctx_global.port_in_mac,
             .port_out_mac = ctx_global.port_out_mac,
             .stat_mp = ctx_global.stat_pool,
@@ -590,19 +819,19 @@ int main(const int argc, char *argv[])
     if (config.work_at_main) {
         wctx = (ctx_worker_t) {
             .worker_id = worker_id,
-            .lcore_id = rte_get_main_lcore(),
+            .core_id = rte_get_main_lcore(),
             .port_in_mac = ctx_global.port_in_mac,
             .port_out_mac = ctx_global.port_out_mac,
             .stat_mp = ctx_global.stat_pool,
             .stat_ring = ctx_global.stat_ring,
             .config = config,
         };
-        printf("worker %u at main lcore %u start ... \n", wctx.worker_id, wctx.lcore_id);
+        printf("worker %u at main lcore %u start ... \n", wctx.worker_id, wctx.core_id);
     }
 
     printf("statistic bar legend:\n");
     printf("    RX/TX/DX - Receive/Transmit aka Forward/Drop\n");
-    printf("    pi/bi - packets/bytes per interval (%u milliseconds)\n", config.state_ms_report);
+    printf("    pi/bi - packets/bytes per interval (%u milliseconds)\n", config.stat_ms_repo);
     printf("    p/b   - packets/bytes cumulative\n");
     printf("press Ctrl-c to exit\n");
 
@@ -645,7 +874,7 @@ int main(const int argc, char *argv[])
         }
         /* interactive statistic bar */
         uint64_t tm_now = rte_get_timer_cycles();
-        if ((tm_now - stat_report_tm) * 1000 / timer_hz >= config.state_ms_report) {
+        if ((tm_now - stat_report_tm) * 1000 / timer_hz >= config.stat_ms_repo) {
             printf("\x1b[2K");
             printf(
                 "\r %'lu RX-pi| %'lu RX-bi| %'lu RX-p| %'lu RX-b| %'lu TX-p| %'lu TX-b| %'lu DX-p| %'lu DX-b",
@@ -671,7 +900,7 @@ int main(const int argc, char *argv[])
         rte_eal_wait_lcore(lcore_id);
     }
 
-    cleanup(&ctx_global);
+    eal_cleanup(&ctx_global);
 
     return 0;
 }
