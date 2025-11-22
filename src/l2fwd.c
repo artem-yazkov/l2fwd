@@ -116,7 +116,7 @@ void sigquit_handler(int signo, siginfo_t *info, void *context)
 {
     (void) info; (void) context;
     if (signo == SIGINT || signo == SIGTERM || signo == SIGHUP) {
-        printf("\nSignal %d received, preparing to exit...\n", signo);
+        printf("\nSignal %d received, preparing to exit ...\n", signo);
 
         unsigned int lcore_id;
         unsigned int lcore_idx = 0;
@@ -151,17 +151,17 @@ void cmdline_show_help(void)
                                         ".." TO_STRING(CFG_MAXV_CORE_QUEUES)
                                         ", default: " TO_STRING(CFG_DFLT_CORE_QUEUES) ")",
 
-        "    --rate-sz-drop (-d) <int>  : Rate Limit DROP watermark, in packets count"
+        "    --rate-sz-drop (-d) <int>  : Rate Limit DROP Mark, in packets count"
                                         " (allowed range: " TO_STRING(CFG_MINV_RATE_SZ_DROP)
                                         ".." TO_STRING(CFG_MAXV_RATE_SZ_DROP)
                                         ", default: " TO_STRING(CFG_DFLT_RATE_SZ_DROP) ")",
 
-        "    --rate-sz-reset (-r) <int> : Rate Limit RESET watermark, in packets count"
+        "    --rate-sz-reset (-r) <int> : Rate Limit RESET Mark, in packets count"
                                         " (allowed range: " TO_STRING(CFG_MINV_RATE_SZ_RESET)
                                         ".." TO_STRING(CFG_MAXV_RATE_SZ_RESET)
                                         ", default: " TO_STRING(CFG_DFLT_RATE_SZ_RESET) ")",
 
-        "    --rate-ms-reset (-R) <int> : Rate Limit RESET watermark, in milliseconds"
+        "    --rate-ms-reset (-R) <int> : Rate Limit RESET Mark, in milliseconds"
                                         " (allowed range: " TO_STRING(CFG_MINV_RATE_MS_RESET)
                                         ".." TO_STRING(CFG_MAXV_RATE_MS_RESET)
                                         ", default: " TO_STRING(CFG_DFLT_RATE_MS_RESET) ")",
@@ -241,7 +241,7 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
         .core_queues = CFG_DFLT_CORE_QUEUES,
         .rate_sz_drop = CFG_DFLT_RATE_SZ_DROP,
         .rate_sz_reset = CFG_DFLT_RATE_SZ_RESET,
-        .rate_ms_reset = CFG_MINV_RATE_MS_RESET,
+        .rate_ms_reset = CFG_DFLT_RATE_MS_RESET,
         .stat_ms_aggr = CFG_DFLT_STAT_MS_AGGR,
         .stat_ms_repo = CFG_DFLT_STAT_MS_REPO
     };
@@ -333,6 +333,17 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
             return -1;
         }
     }
+
+    if (config->rate_sz_drop && !(config->rate_ms_reset || config->rate_sz_reset)) {
+        fprintf(stderr, "either --rate-ms-reset or --rate-sz-reset should be non-zero"
+                        "when --rate-sz-drop is non-zero\n");
+        return -1;
+    }
+    if (config->stat_ms_repo < config->stat_ms_aggr) {
+        fprintf(stderr, "--stat-ms-repo can't be less than --stat-ms-aggr\n");
+        return -1;
+    }
+
 #if 0
     fprintf(stdout, "    work-at-main: %u\n", config->work_at_main);
     fprintf(stdout, "    core-queues: %u\n", config->core_queues);
@@ -562,7 +573,7 @@ int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
         fprintf(stderr, "\nCan't setup quit signals handlers: %s\n", strerror(errno));
         return -1;
     }
-    printf("SIGINT / SIGTERM / SIGHUP signals are awaiting to exit\n");
+    printf("SIGINT / SIGTERM / SIGHUP signals are awaiting to quit\n");
 
     return 0;
 }
@@ -829,13 +840,6 @@ int main(const int argc, char *argv[])
         printf("worker %u at main lcore %u start ... \n", wctx.worker_id, wctx.core_id);
     }
 
-    printf("statistic bar legend:\n");
-    printf("    RX/TX/DX - Receive/Transmit aka Forward/Drop\n");
-    printf("    pi/bi - packets/bytes per interval (%u milliseconds)\n", config.stat_ms_repo);
-    printf("    p/b   - packets/bytes cumulative\n");
-    printf("press Ctrl-c to exit\n");
-
-    setlocale(LC_ALL, ""); /* make aggregation stat line beatiful */
     stat_msg_t stat_aggr = {0};
     uint64_t   rx_packets_prev = 0;
     uint64_t   rx_bytes_prev = 0;
@@ -856,8 +860,7 @@ int main(const int argc, char *argv[])
         /* aggregate statistics from workers on other lcores */
         stat_msg_t *msgs[MSG_BURST_SIZE];
         uint32_t    msgs_avail = 0;
-        if (ctx_global.lcores_cnt > 1)
-        {
+        if (ctx_global.lcores_cnt > 1) {
             uint32_t    msgs_received = rte_ring_dequeue_burst(
                 ctx_global.stat_ring, (void**)msgs, MSG_BURST_SIZE, &msgs_avail);
 
@@ -875,18 +878,25 @@ int main(const int argc, char *argv[])
         /* interactive statistic bar */
         uint64_t tm_now = rte_get_timer_cycles();
         if ((tm_now - stat_report_tm) * 1000 / timer_hz >= config.stat_ms_repo) {
-            printf("\x1b[2K");
-            printf(
-                "\r %'lu RX-pi| %'lu RX-bi| %'lu RX-p| %'lu RX-b| %'lu TX-p| %'lu TX-b| %'lu DX-p| %'lu DX-b",
-                stat_aggr.rx_packets - rx_packets_prev,
-                stat_aggr.rx_bytes - rx_bytes_prev,
-                stat_aggr.rx_packets,
-                stat_aggr.rx_bytes,
-                stat_aggr.tx_packets,
-                stat_aggr.tx_bytes,
-                stat_aggr.dx_packets,
-                stat_aggr.dx_bytes);
+            static uint64_t repo_counter;
+            if (!repo_counter) {
+                printf("Aggregation statistic every %u ms interval\n", config.stat_ms_repo);
+                printf("\n\n\n\n");
+            }
+            repo_counter++;
+            printf("\033[4A\r"
+                   "\033[K   past interval RX: %16lu packets, %20lu bytes\n"
+                   "\033[K           total RX: %16lu packets, %20lu bytes\n"
+                   "\033[K           total TX: %16lu packets, %20lu bytes\n"
+                   "\033[K           total DX: %16lu packets, %20lu bytes\n"
+                   "\033[K   press Ctrl-c to quit",
+                    stat_aggr.rx_packets - rx_packets_prev,
+                    stat_aggr.rx_bytes - rx_bytes_prev,
+                    stat_aggr.rx_packets, stat_aggr.rx_bytes,
+                    stat_aggr.tx_packets, stat_aggr.tx_bytes,
+                    stat_aggr.dx_packets, stat_aggr.dx_bytes);
             fflush(stdout);
+
             rx_packets_prev = stat_aggr.rx_packets;
             rx_bytes_prev = stat_aggr.rx_bytes;
             stat_report_tm = rte_get_timer_cycles();
