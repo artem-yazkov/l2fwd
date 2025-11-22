@@ -136,6 +136,21 @@ int compare_ipv6(const void *ip6_a, const void *ip6_b)
     return memcmp(ip6_a, ip6_b, 16);
 }
 
+void convert_counters_to_htags(uint64_t *counters, uint16_t base, char **tags, size_t tagsize, char **labels)
+{
+    for (int itag = 0; tags[itag]; itag++) {
+        uint64_t counter = counters[itag];
+        uint64_t remain  = 0;
+        uint16_t ibase = 0;
+        while ((counter > base) && labels[ibase]) {
+            remain = (counter % base) * 100ULL / base;
+            counter /= base;
+            ibase++;
+        }
+        snprintf(tags[itag], tagsize, "%5lu.%02lu %s", counter, remain, labels[ibase]);
+    }
+}
+
 void cmdline_show_help(void)
 {
     static char *help[] = {
@@ -878,23 +893,50 @@ int main(const int argc, char *argv[])
         /* interactive statistic bar */
         uint64_t tm_now = rte_get_timer_cycles();
         if ((tm_now - stat_report_tm) * 1000 / timer_hz >= config.stat_ms_repo) {
-            static uint64_t repo_counter;
-            if (!repo_counter) {
+            static uint64_t repo_count;
+            if (!repo_count) {
                 printf("Aggregation statistic every %u ms interval\n", config.stat_ms_repo);
                 printf("\n\n\n\n");
             }
-            repo_counter++;
+            repo_count++;
+
+            const uint16_t tag_sz = 11; // label format: "xxxx.xx XX\0"
+            char  tg_RXp[tag_sz], tg_RXp_int[tag_sz], tg_TXp[tag_sz], tg_DXp[tag_sz];
+            char  tg_RXb[tag_sz], tg_RXb_int[tag_sz], tg_TXb[tag_sz], tg_DXb[tag_sz];
+
+            convert_counters_to_htags(
+                (uint64_t []) {stat_aggr.rx_packets - rx_packets_prev,
+                               stat_aggr.rx_packets,
+                               stat_aggr.tx_packets,
+                               stat_aggr.dx_packets
+                              },
+                1000,
+                (char* []){tg_RXp_int, tg_RXp, tg_TXp, tg_DXp, NULL},
+                tag_sz,
+                (char* []){"P", "KP", "MP", "GP", "TP", "PP", "EP", NULL});
+
+            convert_counters_to_htags(
+                (uint64_t []) {stat_aggr.rx_bytes - rx_bytes_prev,
+                               stat_aggr.rx_bytes,
+                               stat_aggr.tx_bytes,
+                               stat_aggr.dx_bytes
+                              },
+                1024,
+                (char* []){tg_RXb_int, tg_RXb, tg_TXb, tg_DXb, NULL},
+                tag_sz,
+                (char* []){"B", "KB", "MB", "GB", "TB", "PB", "EB", NULL});
+
             printf("\033[4A\r"
-                   "\033[K   past interval RX: %16lu packets, %20lu bytes\n"
-                   "\033[K           total RX: %16lu packets, %20lu bytes\n"
-                   "\033[K           total TX: %16lu packets, %20lu bytes\n"
-                   "\033[K           total DX: %16lu packets, %20lu bytes\n"
+                   "\033[K   past interval RX: %16lu packets (%12s), %20lu bytes (%12s)\n"
+                   "\033[K           total RX: %16lu packets (%12s), %20lu bytes (%12s)\n"
+                   "\033[K           total TX: %16lu packets (%12s), %20lu bytes (%12s)\n"
+                   "\033[K           total DX: %16lu packets (%12s), %20lu bytes (%12s)\n"
                    "\033[K   press Ctrl-c to quit",
-                    stat_aggr.rx_packets - rx_packets_prev,
-                    stat_aggr.rx_bytes - rx_bytes_prev,
-                    stat_aggr.rx_packets, stat_aggr.rx_bytes,
-                    stat_aggr.tx_packets, stat_aggr.tx_bytes,
-                    stat_aggr.dx_packets, stat_aggr.dx_bytes);
+                    stat_aggr.rx_packets - rx_packets_prev, tg_RXp_int,
+                    stat_aggr.rx_bytes   - rx_bytes_prev,   tg_RXb_int,
+                    stat_aggr.rx_packets, tg_RXp, stat_aggr.rx_bytes, tg_RXb,
+                    stat_aggr.tx_packets, tg_TXp, stat_aggr.tx_bytes, tg_TXb,
+                    stat_aggr.dx_packets, tg_DXp, stat_aggr.dx_bytes, tg_DXb);
             fflush(stdout);
 
             rx_packets_prev = stat_aggr.rx_packets;
