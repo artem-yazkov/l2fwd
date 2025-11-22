@@ -191,11 +191,11 @@ void cmdline_show_help(void)
                                         ".." TO_STRING(CFG_MAXV_STAT_MS_REPO)
                                         ", default: " TO_STRING(CFG_DFLT_STAT_MS_REPO) ")",
 
-        "    --ipv4-filter (-i) <str>   : Filtration list of ipv4 addresses, space-separated"
+        "    --ipv4-filter (-i) <str>   : Filtering list of ipv4 addresses, space-separated"
                                         "; up to " TO_STRING(CFG_MAXV_FILT_IP) " items"
                                         ", default: none",
 
-        "    --ipv6-filter (-I) <str>   : Filtration list of ipv6 addresses, space-separated"
+        "    --ipv6-filter (-I) <str>   : Filtering list of ipv6 addresses, space-separated"
                                         "; up to " TO_STRING(CFG_MAXV_FILT_IP) " items"
                                         ", default: none",
         "", NULL
@@ -358,6 +358,9 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
         fprintf(stderr, "--stat-ms-repo can't be less than --stat-ms-aggr\n");
         return -1;
     }
+    /* to be able to do a binary search */
+    qsort(&config->filt_ipv4, config->filt_ipv4_cnt, sizeof(config->filt_ipv4[0]), compare_ipv4);
+    qsort(&config->filt_ipv6, config->filt_ipv6_cnt, sizeof(config->filt_ipv6[0]), compare_ipv6);
 
 #if 0
     fprintf(stdout, "    work-at-main: %u\n", config->work_at_main);
@@ -372,7 +375,7 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
 
     qsort(&config->filt_ipv4, config->filt_ipv4_cnt, sizeof(config->filt_ipv4[0]), compare_ipv4);
     qsort(&config->filt_ipv6, config->filt_ipv6_cnt, sizeof(config->filt_ipv6[0]), compare_ipv6);
-
+#endif
     for (int ia = 0; ia < config->filt_ipv4_cnt; ia++) {
         char ip_str[INET_ADDRSTRLEN];
         inet_ntop(AF_INET, &config->filt_ipv4[ia], ip_str, INET_ADDRSTRLEN);
@@ -384,7 +387,7 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
         printf("IPv6 addr: %s\n", ip_str);
     }
     return 0;
-#endif
+
     return 0;
 #if 0
     config->work_at_main = 1;
@@ -638,12 +641,11 @@ int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
                 if (rte_pktmbuf_data_len(pkt) < (offset + sizeof(struct rte_ipv4_hdr))) {
                     return -1;
                 }
-                // TODO: should we check this ?
                 struct rte_ipv4_hdr *ipv4_hdr = rte_pktmbuf_mtod_offset(pkt, struct rte_ipv4_hdr *, offset);
-                if (ipv4_hdr->version_ihl != 0x45) {
+                if (ipv4_hdr->version != 4) {
                     return -1;
                 }
-                /* source ipv4 filtration */
+                /* source ipv4 filtering */
                 if (ctx->config.filt_ipv4_cnt &&
                     bsearch(
                         &ipv4_hdr->src_addr,
@@ -660,19 +662,19 @@ int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
                 if (rte_pktmbuf_data_len(pkt) < (offset + sizeof(struct rte_ipv6_hdr))) {
                     return -1;
                 }
-                // TODO: should we check this ?
                 struct rte_ipv6_hdr *ipv6_hdr = rte_pktmbuf_mtod_offset(pkt, struct rte_ipv6_hdr *, offset);
-                if (ipv6_hdr->payload_len != htons(rte_pktmbuf_pkt_len(pkt) - offset)) {
+                uint32_t ver_tc_flow = rte_be_to_cpu_32(ipv6_hdr->vtc_flow);
+                if (((ver_tc_flow >> 28) & 0x0F) != 6) {
                     return -1;
                 }
-                /* source ipv6 filtration */
+                /* source ipv6 filtering */
                 if (ctx->config.filt_ipv6_cnt &&
-                    bsearch(
+                    (bsearch(
                         &ipv6_hdr->src_addr,
                         ctx->config.filt_ipv6,
                         ctx->config.filt_ipv6_cnt,
                         sizeof(ctx->config.filt_ipv6[0]),
-                        compare_ipv6) != NULL) {
+                        compare_ipv6) != NULL)) {
                     return -1;
                 }
             }
