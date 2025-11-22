@@ -15,7 +15,7 @@ target_compile_definitions(l2fwd PRIVATE
         EXE_NAME="$<TARGET_FILE_NAME:l2fwd>")
 
 target_compile_options(l2fwd PRIVATE
-        ${LIBDPDK_CFLAGS} -Wall -Wextra)
+        ${LIBDPDK_CFLAGS} -Wall -Wextra -Wpedantic)
 
 target_link_libraries(l2fwd PRIVATE
         ${LIBDPDK_LDFLAGS})
