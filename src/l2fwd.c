@@ -147,7 +147,7 @@ void convert_counters_to_htags(uint64_t *counters, uint16_t base, char **tags, s
             counter /= base;
             ibase++;
         }
-        snprintf(tags[itag], tagsize, "%5lu.%02lu %s", counter, remain, labels[ibase]);
+        snprintf(tags[itag], tagsize, "%4lu.%02lu %s", counter, remain, labels[ibase]);
     }
 }
 
@@ -900,7 +900,8 @@ int main(const int argc, char *argv[])
             }
             repo_count++;
 
-            const uint16_t tag_sz = 11; // label format: "xxxx.xx XX\0"
+            /* Prepare human-readable tags */
+            const uint16_t tag_sz = 11; // tag format: "xxxx.xx XX\0"
             char  tg_RXp[tag_sz], tg_RXp_int[tag_sz], tg_TXp[tag_sz], tg_DXp[tag_sz];
             char  tg_RXb[tag_sz], tg_RXb_int[tag_sz], tg_TXb[tag_sz], tg_DXb[tag_sz];
 
@@ -913,7 +914,7 @@ int main(const int argc, char *argv[])
                 1000,
                 (char* []){tg_RXp_int, tg_RXp, tg_TXp, tg_DXp, NULL},
                 tag_sz,
-                (char* []){"P", "KP", "MP", "GP", "TP", "PP", "EP", NULL});
+                (char* []){" P", "KP", "MP", "GP", "TP", "PP", "EP", NULL});
 
             convert_counters_to_htags(
                 (uint64_t []) {stat_aggr.rx_bytes - rx_bytes_prev,
@@ -924,13 +925,14 @@ int main(const int argc, char *argv[])
                 1024,
                 (char* []){tg_RXb_int, tg_RXb, tg_TXb, tg_DXb, NULL},
                 tag_sz,
-                (char* []){"B", "KB", "MB", "GB", "TB", "PB", "EB", NULL});
+                (char* []){" B", "KB", "MB", "GB", "TB", "PB", "EB", NULL});
 
+            /* Write out stat info  */
             printf("\033[4A\r"
-                   "\033[K   past interval RX: %16lu packets (%12s), %20lu bytes (%12s)\n"
-                   "\033[K           total RX: %16lu packets (%12s), %20lu bytes (%12s)\n"
-                   "\033[K           total TX: %16lu packets (%12s), %20lu bytes (%12s)\n"
-                   "\033[K           total DX: %16lu packets (%12s), %20lu bytes (%12s)\n"
+                   "\033[K   past interval RX: %16lu packets (%10s), %20lu bytes (%10s)\n"
+                   "\033[K           total RX: %16lu packets (%10s), %20lu bytes (%10s)\n"
+                   "\033[K           total TX: %16lu packets (%10s), %20lu bytes (%10s)\n"
+                   "\033[K           total DX: %16lu packets (%10s), %20lu bytes (%10s)\n"
                    "\033[K   press Ctrl-c to quit",
                     stat_aggr.rx_packets - rx_packets_prev, tg_RXp_int,
                     stat_aggr.rx_bytes   - rx_bytes_prev,   tg_RXb_int,
