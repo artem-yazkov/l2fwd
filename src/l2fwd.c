@@ -29,10 +29,6 @@
 #define STRINGIFY(x) #x
 #define TO_STRING(x) STRINGIFY(x)
 
-#define CFG_MINV_CORE_QUEUES    1
-#define CFG_MAXV_CORE_QUEUES    16
-#define CFG_DFLT_CORE_QUEUES    1
-
 #define CFG_MINV_RATE_SZ_DROP   0
 #define CFG_MAXV_RATE_SZ_DROP   10000
 #define CFG_DFLT_RATE_SZ_DROP   0
@@ -57,7 +53,6 @@
 
 typedef struct config_s {
     bool            work_at_main;
-    uint16_t        core_queues;
     uint16_t        rate_sz_drop;
     uint16_t        rate_sz_reset;
     uint16_t        rate_ms_reset;
@@ -91,7 +86,6 @@ typedef struct ctx_worker_int_s {
 typedef struct ctx_worker_s {
     uint16_t                worker_id;
     uint16_t                core_id;
-    uint16_t                core_queues;
     struct rte_ether_addr   port_in_mac;
     struct rte_ether_addr   port_out_mac;
     struct rte_mempool     *stat_mp;
@@ -161,10 +155,6 @@ void cmdline_show_help(void)
         "Application options:",
         "    --help (-h)                : Show this help message",
         "    --work-at-main (-w)        : Do worker job on main lcore (default: off)",
-        "    --core-queues (-q) <int>   : Work with <int> rx/tx queues per lcore"
-                                        " (allowed range: " TO_STRING(CFG_MINV_CORE_QUEUES)
-                                        ".." TO_STRING(CFG_MAXV_CORE_QUEUES)
-                                        ", default: " TO_STRING(CFG_DFLT_CORE_QUEUES) ")",
 
         "    --rate-sz-drop (-d) <int>  : Rate Limit DROP Mark, in packets count"
                                         " (allowed range: " TO_STRING(CFG_MINV_RATE_SZ_DROP)
@@ -253,7 +243,6 @@ int cmdline_parse_ip(char *optval, char *optname, int af_family, void *buf_list,
 int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
 {
     *config = (config_t) {
-        .core_queues = CFG_DFLT_CORE_QUEUES,
         .rate_sz_drop = CFG_DFLT_RATE_SZ_DROP,
         .rate_sz_reset = CFG_DFLT_RATE_SZ_RESET,
         .rate_ms_reset = CFG_DFLT_RATE_MS_RESET,
@@ -271,7 +260,6 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
     struct option longopts[] = {
         {"help",            no_argument,       NULL, 'h'},
         {"work-at-main",    no_argument,       NULL, 'w'},
-        {"core-queues",     required_argument, NULL, 'q'},
         {"rate-sz-drop",    required_argument, NULL, 'd'},
         {"rate-sz-reset",   required_argument, NULL, 'r'},
         {"rate-ms-reset",   required_argument, NULL, 'R'},
@@ -290,12 +278,6 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
             return 0;
         case 'w':
             config->work_at_main = 1;
-            break;
-        case 'q':
-            if (cmdline_parse_stou16(optarg, "--core-queues",
-                    &config->core_queues, CFG_MINV_CORE_QUEUES, CFG_MAXV_CORE_QUEUES) < 0) {
-                return -1;
-            }
             break;
         case 'd':
             if (cmdline_parse_stou16(optarg, "--rate-sz-drop",
@@ -360,7 +342,6 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
 int cmdline_dbg_print(config_t *config)
 {
     fprintf(stdout, "    work-at-main: %u\n", config->work_at_main);
-    fprintf(stdout, "    core-queues: %u\n", config->core_queues);
     fprintf(stdout, "    rate-sz-drop: %u\n", config->rate_sz_drop);
     fprintf(stdout, "    rate-sz-reset: %u\n", config->rate_sz_reset);
     fprintf(stdout, "    rate-ms-reset: %u\n", config->rate_ms_reset);
