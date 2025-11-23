@@ -14,6 +14,7 @@ You need several components to build and run the application:
 * recent DPDK bundle. The current version of the application is tested with DPDK 24.11, but other not-too-old versions should work as well
 * gcc compiler with gnu C11 support
 * cmake build system version 3.10 or higher
+* curl, 7zip to prepare packet capture file for testing
 * tshark and editcap tools for packet capture files manipulation
 
 ### Build instruction
@@ -25,7 +26,7 @@ VERSION_ID="24.04"
 VERSION="24.04.3 LTS (Noble Numbat)"
 VERSION_CODENAME=noble
 ...
-$ apt update && apt -y install gcc cmake dpdk-dev tshark p7zip-full
+$ apt update && apt -y install gcc cmake curl dpdk-dev tshark p7zip-full
 ...
 
 ```
