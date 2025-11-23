@@ -1,6 +1,48 @@
+## L2 DPDK-based Forwarding Application
 ### Introduction
+
+`l2fwd` — hereinafter referred to as 'the forwarder' or 'the application' — is a DPDK-based multicore packet-forwarding application. Its capabilities include:
+* packet forwarding between two virtual interfaces,
+* packet filtering based on
+    * IPv4/IPv6 headers
+    * IPv4/IPv6 source addresses
+* forward rate limiting,
+* aggregation statistics reporting
+
 ### Requirements
-### Compile
+You need several components to build and run the application:
+* recent DPDK bundle. The current version of the application is tested with DPDK 24.11, but other not-too-old versions should work as well
+* gcc compiler with gnu C11 support
+* cmake build system version 3.10 or higher
+* tshark and editcap tools for packet capture files manipulation
+
+### Build instruction
+Here are build steps for the newly created docker container with `ubuntu:latest` image. The steps may be slightly different for other Linux distros.
+
+```bash
+$ cat /etc/os-release | grep VERSION
+VERSION_ID="24.04"
+VERSION="24.04.3 LTS (Noble Numbat)"
+VERSION_CODENAME=noble
+...
+$ apt update && apt -y install gcc cmake dpdk-dev tshark p7zip-full
+...
+
+```
+
+Then, within the project directory:
+```bash
+$ cmake . && make
+...
+[ 50%] Building C object CMakeFiles/l2fwd.dir/src/l2fwd.c.o
+[100%] Linking C executable l2fwd
+[100%] Built target l2fwd
+
+$ ldd ./l2fwd
+...
+all dynamically linked libraries shoud be resolved
+```
+
 ### First Run
 
 After successful compilation, it's time to run the program. Try the following:
