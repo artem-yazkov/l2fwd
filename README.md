@@ -2,11 +2,11 @@
 ### Introduction
 
 `l2fwd` — hereinafter referred to as 'the forwarder' or 'the application' — is a DPDK-based multicore packet-forwarding application. Its capabilities include:
-* packet forwarding between two virtual interfaces,
+* packet forwarding between two network interfaces
 * packet filtering based on
     * IPv4/IPv6 headers
     * IPv4/IPv6 source addresses
-* forward rate limiting,
+* forward rate limiting
 * aggregation statistics reporting
 
 ### Requirements
@@ -93,7 +93,7 @@ As for ports, the program expects exactly two ports to be specified, in order `i
 
 So, run the forwarder with the next command:
 ```bash
-sudo ./l2fwd -l 0,1,2,3,4 --vdev=net_tap0,iface=fwdin --vdev=net_tap1,iface=fwdout --file-prefix=fwd -- --work-at-main
+sudo ./l2fwd -l 0-4 --vdev=net_tap0,iface=fwdin --vdev=net_tap1,iface=fwdout --file-prefix=fwd -- --work-at-main
 EAL: Detected CPU lcores: 12
 EAL: Detected NUMA nodes: 1
 EAL: Detected shared linkage of DPDK
