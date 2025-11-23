@@ -85,7 +85,7 @@ typedef struct shared_flags_s {
 } __rte_cache_aligned shared_flags_t;
 
 typedef struct ctx_worker_int_s {
-    uint16_t        rate_count;
+    uint64_t        rate_count;
 } ctx_worker_int_t;
 
 typedef struct ctx_worker_s {
@@ -282,7 +282,6 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
         {NULL,              0,                 NULL,  0}
     };
 
-    opterr = 0;
     int   opt, optindex;
     while ((opt = getopt_long(argc - iarg, argv + iarg, shortopts, longopts, &optindex)) != -1) {
         switch(opt) {
@@ -340,20 +339,13 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
                 return -1;
             }
             break;
-        case '?':
         default :
-            fprintf(stderr, "unexpected application option: %s\n", argv[optind]);
             fprintf(stderr, "more information: \n");
             fprintf(stderr, "    " EXE_NAME " -- --help\n");
             return -1;
         }
     }
 
-    if (config->rate_sz_drop && !(config->rate_ms_reset || config->rate_sz_reset)) {
-        fprintf(stderr, "either --rate-ms-reset or --rate-sz-reset should be non-zero"
-                        "when --rate-sz-drop is non-zero\n");
-        return -1;
-    }
     if (config->stat_ms_repo < config->stat_ms_aggr) {
         fprintf(stderr, "--stat-ms-repo can't be less than --stat-ms-aggr\n");
         return -1;
@@ -362,7 +354,11 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
     qsort(&config->filt_ipv4, config->filt_ipv4_cnt, sizeof(config->filt_ipv4[0]), compare_ipv4);
     qsort(&config->filt_ipv6, config->filt_ipv6_cnt, sizeof(config->filt_ipv6[0]), compare_ipv6);
 
-#if 0
+    return 0;
+}
+
+int cmdline_dbg_print(config_t *config)
+{
     fprintf(stdout, "    work-at-main: %u\n", config->work_at_main);
     fprintf(stdout, "    core-queues: %u\n", config->core_queues);
     fprintf(stdout, "    rate-sz-drop: %u\n", config->rate_sz_drop);
@@ -373,9 +369,6 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
     fprintf(stdout, "    filt_ipv4_cnt: %u\n", config->filt_ipv4_cnt);
     fprintf(stdout, "    filt_ipv6_cnt: %u\n", config->filt_ipv6_cnt);
 
-    qsort(&config->filt_ipv4, config->filt_ipv4_cnt, sizeof(config->filt_ipv4[0]), compare_ipv4);
-    qsort(&config->filt_ipv6, config->filt_ipv6_cnt, sizeof(config->filt_ipv6[0]), compare_ipv6);
-#endif
     for (int ia = 0; ia < config->filt_ipv4_cnt; ia++) {
         char ip_str[INET_ADDRSTRLEN];
         inet_ntop(AF_INET, &config->filt_ipv4[ia], ip_str, INET_ADDRSTRLEN);
@@ -387,33 +380,6 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
         printf("IPv6 addr: %s\n", ip_str);
     }
     return 0;
-
-    return 0;
-#if 0
-    config->work_at_main = 1;
-    (void) argc; (void) argv;
-
-    const char *ip_strings[] = {
-        "1.2.3.4", "4.3.2.1", "2.3.4.1", "1.4.3.2", "2.4.3.1", "3.4.3.2", "4.4.3.1", "3.3.4.2", NULL
-    };
-    const char *ip6_strings[] = {
-        "2001:db8:85a3::8a2e:370:7334",
-        "2001:db8:1234:5678:9abc:def0:1234:5678",
-        "2001:4860:4860::8888",
-        "2001:4860:4860:0000:0000:0000:0000:8888",
-        "2001:0db8:1234:5678:9abc:def0:1234:5678",
-        "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
-        "2001:db8:1234:5678::1",
-        "2001:db8:1234:5678::a",
-        "2001:db8:1234:5677::1",
-        "2001:db8:1234:5679::1",
-        "fe80::1",
-        "::1",
-        "2001:db8:1234:5678::2",
-        "fd00:1234:5678::1",
-        NULL
-    };
-#endif
 }
 
 int initialize_port(uint16_t port_id, ctx_global_t *ctx)
@@ -541,7 +507,7 @@ int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
             "STAT_POOL",        /* name */
             1024,               /* num elements */
             sizeof(stat_msg_t), /* element size */
-            256,                /* per-lcore cache */
+            256,                /* per-lcore cache */ // TODO:
             0,                  /* private data size */
             NULL, NULL,         /* obj_init, obj_init_arg */
             NULL, NULL,         /* obj_init (per-lcore), arg */
@@ -615,7 +581,6 @@ void eal_cleanup(const ctx_global_t *ctx)
 int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
 {
     // TODO: consider unlikely()
-    // TODO: proper IP headers validation
 
     /* Assume that we have L2/L3 headers places in the first data segment */
     if (rte_pktmbuf_data_len(pkt) < sizeof(struct rte_ether_hdr)) {
@@ -686,16 +651,15 @@ int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
 
     /* modify Packet Source MAC to Output Port MAC */
     // TODO: check/explain this
-    if (rte_is_same_ether_addr(&ctx->port_in_mac, &eth_hdr->dst_addr)) {
-        rte_ether_addr_copy(&ctx->port_out_mac, &eth_hdr->src_addr);
-    }
+    // if (rte_is_same_ether_addr(&ctx->port_in_mac, &eth_hdr->dst_addr)) {
+    //     rte_ether_addr_copy(&ctx->port_out_mac, &eth_hdr->src_addr);
+    // }
 
     return 0;
 }
 
 uint16_t pkt_burst_process(ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stat_msg_t *stat)
 {
-    (void) ctx_int; (void) stat;
     struct rte_mbuf *rx_bufs[PKT_BURST_SIZE];
     struct rte_mbuf *tx_bufs[PKT_BURST_SIZE];
     // TODO: Prefetch technique ?
@@ -710,13 +674,12 @@ uint16_t pkt_burst_process(ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stat_ms
 
             /* rate limit */
             if (!mr_drop && ctx->config.rate_sz_drop) {
-                if (ctx->config.rate_sz_drop > ctx_int->rate_count) {
-                    ctx_int->rate_count++;
-                } else {
+                ctx_int->rate_count++;
+                if (ctx_int->rate_count >= ctx->config.rate_sz_drop) {
                     mr_drop = 1;
                 }
-                if (ctx->config.rate_sz_reset && (ctx->config.rate_sz_reset <= ctx_int->rate_count)) {
-                    ctx_int->rate_count = 0;
+                if (ctx->config.rate_sz_reset) {
+                    ctx_int->rate_count %= ctx->config.rate_sz_reset;
                 }
             }
             if (mr_drop) {
@@ -857,9 +820,7 @@ int main(const int argc, char *argv[])
         printf("worker %u at main lcore %u start ... \n", wctx.worker_id, wctx.core_id);
     }
 
-    stat_msg_t stat_aggr = {0};
-    uint64_t   rx_packets_prev = 0;
-    uint64_t   rx_bytes_prev = 0;
+    stat_msg_t stat_aggr = {0}, stat_aggr_prev = {0};
     uint64_t   stat_report_tm = rte_get_timer_cycles();
     uint64_t   rate_reset_tm = stat_report_tm;
     uint64_t   timer_hz = rte_get_timer_hz();
@@ -898,54 +859,58 @@ int main(const int argc, char *argv[])
             static uint64_t repo_count;
             if (!repo_count) {
                 printf("Aggregation statistic every %u ms interval\n", config.stat_ms_repo);
-                printf("\n\n\n\n");
+                printf("\n\n\n\n\n");
             }
             repo_count++;
 
             /* Prepare human-readable tags */
             const uint16_t tag_sz = 11; // tag format: "xxxx.xx XX\0"
-            char  tg_RXp[tag_sz], tg_RXp_int[tag_sz], tg_TXp[tag_sz], tg_DXp[tag_sz];
-            char  tg_RXb[tag_sz], tg_RXb_int[tag_sz], tg_TXb[tag_sz], tg_DXb[tag_sz];
+            char  tg_RXp[tag_sz], tg_RXp_int[tag_sz], tg_TXp[tag_sz], tg_TXp_int[tag_sz], tg_DXp[tag_sz];
+            char  tg_RXb[tag_sz], tg_RXb_int[tag_sz], tg_TXb[tag_sz], tg_TXb_int[tag_sz], tg_DXb[tag_sz];
 
             convert_counters_to_htags(
-                (uint64_t []) {stat_aggr.rx_packets - rx_packets_prev,
+                (uint64_t []) {stat_aggr.rx_packets - stat_aggr_prev.rx_packets,
                                stat_aggr.rx_packets,
+                               stat_aggr.tx_packets - stat_aggr_prev.tx_packets,
                                stat_aggr.tx_packets,
                                stat_aggr.dx_packets
                               },
                 1000,
-                (char* []){tg_RXp_int, tg_RXp, tg_TXp, tg_DXp, NULL},
+                (char* []){tg_RXp_int, tg_RXp, tg_TXp_int, tg_TXp, tg_DXp, NULL},
                 tag_sz,
                 (char* []){" P", "KP", "MP", "GP", "TP", "PP", "EP", NULL});
 
             convert_counters_to_htags(
-                (uint64_t []) {stat_aggr.rx_bytes - rx_bytes_prev,
+                (uint64_t []) {stat_aggr.rx_bytes - stat_aggr_prev.rx_bytes,
                                stat_aggr.rx_bytes,
+                               stat_aggr.tx_bytes - stat_aggr_prev.tx_bytes,
                                stat_aggr.tx_bytes,
                                stat_aggr.dx_bytes
                               },
                 1024,
-                (char* []){tg_RXb_int, tg_RXb, tg_TXb, tg_DXb, NULL},
+                (char* []){tg_RXb_int, tg_RXb, tg_TXb_int, tg_TXb, tg_DXb, NULL},
                 tag_sz,
                 (char* []){" B", "KB", "MB", "GB", "TB", "PB", "EB", NULL});
 
             /* Write out stat info  */
-            printf("\033[4A\r"
+            printf("\033[5A\r"
                    "\033[K   past interval RX: %16lu packets (%10s), %20lu bytes (%10s)\n"
+                   "\033[K   past interval TX: %16lu packets (%10s), %20lu bytes (%10s)\n"
                    "\033[K           total RX: %16lu packets (%10s), %20lu bytes (%10s)\n"
                    "\033[K           total TX: %16lu packets (%10s), %20lu bytes (%10s)\n"
                    "\033[K           total DX: %16lu packets (%10s), %20lu bytes (%10s)\n"
                    "\033[K   press Ctrl-c to quit",
-                    stat_aggr.rx_packets - rx_packets_prev, tg_RXp_int,
-                    stat_aggr.rx_bytes   - rx_bytes_prev,   tg_RXb_int,
+                    stat_aggr.rx_packets - stat_aggr_prev.rx_packets, tg_RXp_int,
+                    stat_aggr.rx_bytes   - stat_aggr_prev.rx_bytes,   tg_RXb_int,
+                    stat_aggr.tx_packets - stat_aggr_prev.tx_packets, tg_TXp_int,
+                    stat_aggr.tx_bytes   - stat_aggr_prev.tx_bytes,   tg_TXb_int,
                     stat_aggr.rx_packets, tg_RXp, stat_aggr.rx_bytes, tg_RXb,
                     stat_aggr.tx_packets, tg_TXp, stat_aggr.tx_bytes, tg_TXb,
                     stat_aggr.dx_packets, tg_DXp, stat_aggr.dx_bytes, tg_DXb);
             fflush(stdout);
-
-            rx_packets_prev = stat_aggr.rx_packets;
-            rx_bytes_prev = stat_aggr.rx_bytes;
+            stat_aggr_prev = stat_aggr;
             stat_report_tm = rte_get_timer_cycles();
+
         } else  if ((wnp_rx == 0) && (msgs_avail == 0)) {
             rte_pause();
         }
