@@ -177,13 +177,13 @@ Aggregation statistic every 1000 ms interval
 
 ### The other options are to set a relative throughput limit
 
-| --rate-sz-drop value | --rate-sz-reset value | effect                                       |
-|----------------------|-----------------------|----------------------------------------------|
-| 1                    | any value             | drop all packets (  0% throughput)           |
-| 11                   | 10                    | pass all packets (100% throughput)           |
-| 2                    | 10                    | 10% throughput                               |
-| 10                   | 10                    | 90% throughput                               |
-| 201                  | 0                     | pass 200 packets per worker, drop all others |
+| --rate-sz-drop value | --rate-sz-reset value | effect                                             |
+|----------------------|-----------------------|----------------------------------------------------|
+| 1                    | any value             | drop all packets (  0% throughput)                 |
+| 11                   | 10                    | pass all packets (100% throughput)                 |
+| 2                    | 10                    | 10% throughput                                     |
+| 10                   | 10                    | 90% throughput                                     |
+| 201                  | 0                     | pass first 200 packets per worker, drop all others |
 
 > throughput accurracy would be better for bigger intervals, like `--rate-sz-drop 101 --rate-sz-reset 1000`
 
@@ -201,7 +201,7 @@ $ sudo ./l2fwd -l 0,1,2,3,4 --vdev=net_tap0,iface=fwdin --vdev=net_tap1,iface=fw
 $ sudo sudo dpdk-testpmd -l 5,11 --main-lcore=11 --vdev=net_tap0,remote=fwdin --file-prefix=generator -- --txq=1 --rxq=1 --nb-cores=1 --forward-mode=flowgen --auto-start
 
 # check throughput after several seconds
-# throughtput values aggregated from all workers as well as cummulative values
+# throughput values aggregated from all workers as well as cummulative values
 Aggregation statistic every 1000 ms interval
    past interval RX:           298359 packets ( 298.35 KP),             17901540 bytes (  17.07 MB)
    past interval TX:             5014 packets (   5.01 KP),               300840 bytes ( 293.78 KB)
@@ -297,7 +297,7 @@ $ tshark -r ./The-Ultimate-PCAP.pcap  -T fields -e ipv6.src -Y "(ip.src or ipv6.
 
 Take several of them:
 * for **--ipv4-filter**:  `192.168.7.26 172.16.80.10 172.16.81.99 80.154.108.228 192.168.11.1`
-* for **--ipv4-filter**:  `2a00:6020:ad0b:8380::10 2a00:6020:ad0b:8321:34fb:d0ff:9ee8:abf2 2a00:6020:ad0b:8381:15f6:aeec:61d9:205f`
+* for **--ipv6-filter**:  `2a00:6020:ad0b:8380::10 2a00:6020:ad0b:8321:34fb:d0ff:9ee8:abf2 2a00:6020:ad0b:8381:15f6:aeec:61d9:205f`
 
 check these filters both at once
 
@@ -325,7 +325,7 @@ validate the counters via tshark
 ```bash
 # thark expect comma separated lists
 $ tshark -r ./The-Ultimate-PCAP.pcap -T fields -e ip.src -Y "((ipv6.src not in {2a00:6020:ad0b:8380::10, 2a00:6020:ad0b:8321:34fb:d0ff:9ee8:abf2, 2a00:6020:ad0b:8381:15f6:aeec:61d9:205f}) or (ip.src not in {192.168.7.26, 172.16.80.10, 172.16.81.99, 80.154.108.228, 192.168.11.1})) and ((eth.type in {0x0800, 0x86dd}) or (eth.type == 0x8100 and vlan.etype in {0x0800, 0x86dd}))" | wc -l
- 17676
+17676
 
 # check ./filtering-output.pcap too
 $ tshark -r ./filtering-output.pcap | wc -l
