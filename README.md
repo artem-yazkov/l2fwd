@@ -1,3 +1,6 @@
+### Introduction
+### Requirements
+### Compile
 ### First Run
 
 After successful compilation, it's time to run the program. Try the following:
@@ -189,7 +192,7 @@ Aggregation statistic every 1000 ms interval
 
 **--rate-ms-reset** option allows setting absolute throughput independ of full speed.
 
-For example, set a limit to 10000 packets per second per worker
+For example, set a limit to 1K packets per second per worker
 ```bash
 # 5 workers for forwarder, pass 100 packets for each 100 milliseconds
 $ sudo ./l2fwd -l 0,1,2,3,4 --vdev=net_tap0,iface=fwdin --vdev=net_tap1,iface=fwdout --file-prefix=fwd -- --work-at-main --rate-sz-drop 101 --rate-ms-reset 100
@@ -207,4 +210,124 @@ Aggregation statistic every 1000 ms interval
            total DX:          3390289 packets (   3.39 MP),            203417770 bytes ( 193.99 MB)
    press Ctrl-c to quit
 
+```
+
+## Filtering
+
+To test IP address filtering rules, we need to have precise control over incoming traffic, ensuring sufficient protocol diversity. Instead of fine-tuning the testpmd generator or other tools such as Pktgen, using PCAP files is a simple and convenient alternative.
+Firstly, take a good capture collection with many different protocols: https://weberblog.net/the-ultimate-pcap/.
+
+> Before doing the steps below, make sure that curl, 7z and tshark/editcap are installed on your system.
+
+```bash
+$ curl -so The-Ultimate-PCAP.7z https://weberblog.net/wp-content/uploads/2020/02/The-Ultimate-PCAP.7z
+
+$ 7z x -y ./The-Ultimate-PCAP.7z &>/dev/null
+
+# we got file in pcapng format, not supported well by dpdk, so convert it to pcap
+$ editcap -F libpcap -T ether data/The\ Ultimate\ PCAP\ v20251113.pcapng The-Ultimate-PCAP.pcap
+```
+
+### IP packets filtering
+
+Now it is possible to pin pcap files to input and output ports. The only concern is that pcap PMD driver does not support multiqueue mode, so it does not make sense to use more than one worker here.
+
+```bash
+$ sudo ./l2fwd -l 0 --vdev=net_pcap0,rx_pcap=./The-Ultimate-PCAP.pcap --vdev=net_pcap1,tx_pcap=./filtering-output.pcap --file-prefix=l2fwd -- --work-at-main
+
+EAL: Detected CPU lcores: 12
+EAL: Detected NUMA nodes: 1
+EAL: Detected shared linkage of DPDK
+EAL: Multi-process socket /var/run/dpdk/l2fwd/mp_socket
+EAL: Selected IOVA mode 'PA'
+EAL initialization complete
+SIGINT / SIGTERM / SIGHUP signals are awaiting to quit
+worker 0 at main lcore 0 start ...
+Aggregation statistic every 1000 ms interval
+   past interval RX:                0 packets (   0.00  P),                    0 bytes (   0.00  B)
+   past interval TX:                0 packets (   0.00  P),                    0 bytes (   0.00  B)
+           total RX:            47778 packets (  47.77 KP),             12933419 bytes (  12.33 MB)
+           total TX:            27282 packets (  27.28 KP),              8351056 bytes (   7.96 MB)
+           total DX:            20496 packets (  20.49 KP),              4582363 bytes (   4.36 MB)
+   press Ctrl-c to quit
+```
+
+We can easily confirm that `RX counter = 47778` is correct:
+```bash
+$ tshark -r ./The-Ultimate-PCAP.pcap | wc -l
+47778
+```
+
+Other counters mean that this pcap has 27282 "ip packets" and 20496 "non ip packets". It would be useful to describe what a criteria of "ip packet" we have. So, the forwarder considers that some packet is an IP packet if
+* ethernet type is either ipv4 (0x0800), ipv6 (0x86dd) or vlan (0x8100)
+* if ethernet type vlan (0x8100), the forwarder requires that vlan header ethernet type is either ipv4 (0x0800) or ipv6 (0x86dd)
+* for ipv4 and ipv6 heading versions are checked
+
+Hovewer tshark evaluation criteria slightly differed: it takes several numbers of protocols in addition to vlan which may be located between ethernet header and ip header. On the other hand, tshark filter like "ip" does not care about ip header integrity, but the "ip.src" filter does.
+So, proper tshark filter to emulate the forwarder logic would be
+> (ipv6.src or ip.src) and ((eth.type in {0x0800, 0x86dd}) or (eth.type == 0x8100 and vlan.etype in {0x0800, 0x86dd}))
+
+Now let's validate TX/DX counters with tshark
+
+```bash
+# IP packets
+$ tshark -r ./The-Ultimate-PCAP.pcap -Y "(ipv6.src or ip.src) and ((eth.type in {0x0800, 0x86dd}) or (eth.type == 0x8100 and vlan.etype in {0x0800, 0x86dd}))" | wc -l
+27282
+
+# non IP packets
+$ tshark -r ./The-Ultimate-PCAP.pcap -Y "not (ipv6.src or ip.src) or  not ((eth.type in {0x0800, 0x86dd}) or (eth.type == 0x8100 and vlan.etype in {0x0800, 0x86dd}))" | wc -l
+20496
+
+# check packets count in filtering-output.pcap, all IP should be there
+$ tshark -r ./filtering-output.pcap | wc -l
+27282
+```
+
+### IP source addresses filtering
+
+Let's take the IP addresses most frequently used in the original pcap file. Sorted lists can be obtained as follows:
+
+```bash
+# most often ipv4 src addresses
+$ tshark -r ./The-Ultimate-PCAP.pcap  -T fields -e ip.src -Y "(ip.src or ipv6.src) and ((eth.type in {0x0800, 0x86dd}) or (eth.type == 0x8100 and vlan.etype in {0x0800, 0x86dd}))" | sort | uniq -c | sort -nr | head
+
+# most often ipv6 src addresses
+$ tshark -r ./The-Ultimate-PCAP.pcap  -T fields -e ipv6.src -Y "(ip.src or ipv6.src) and ((eth.type in {0x0800, 0x86dd}) or (eth.type == 0x8100 and vlan.etype in {0x0800, 0x86dd}))" | sort | uniq -c | sort -nr | head
+```
+
+Take several of them:
+* for **--ipv4-filter**:  `192.168.7.26 172.16.80.10 172.16.81.99 80.154.108.228 192.168.11.1`
+* for **--ipv4-filter**:  `2a00:6020:ad0b:8380::10 2a00:6020:ad0b:8321:34fb:d0ff:9ee8:abf2 2a00:6020:ad0b:8381:15f6:aeec:61d9:205f`
+
+check these filters both at once
+
+```bash
+$ sudo ./l2fwd -l 8-8 --vdev=net_pcap0,rx_pcap=./The-Ultimate-PCAP.pcap --vdev=net_pcap1,tx_pcap=./filtering-output.pcap --file-prefix=l2fwd -- --work-at-main --ipv4-filter "192.168.7.26 172.16.80.10 172.16.81.99 80.154.108.228 192.168.11.1" --ipv6-filter "2a00:6020:ad0b:8380::10 2a00:6020:ad0b:8321:34fb:d0ff:9ee8:abf2 2a00:6020:ad0b:8381:15f6:aeec:61d9:205f"
+
+EAL: Detected CPU lcores: 12
+EAL: Detected NUMA nodes: 1
+EAL: Detected shared linkage of DPDK
+EAL: Multi-process socket /var/run/dpdk/l2fwd/mp_socket
+EAL: Selected IOVA mode 'PA'
+EAL initialization complete
+SIGINT / SIGTERM / SIGHUP signals are awaiting to quit
+worker 0 at main lcore 8 start ...
+Aggregation statistic every 1000 ms interval
+   past interval RX:                0 packets (   0.00  P),                    0 bytes (   0.00  B)
+   past interval TX:                0 packets (   0.00  P),                    0 bytes (   0.00  B)
+           total RX:            47778 packets (  47.77 KP),             12933419 bytes (  12.33 MB)
+           total TX:            17676 packets (  17.67 KP),              4225161 bytes (   4.02 MB)
+           total DX:            30102 packets (  30.10 KP),              8708258 bytes (   8.30 MB)
+   press Ctrl-c to quit
+```
+
+validate the counters via tshark
+```bash
+# thark expect comma separated lists
+$ tshark -r ./The-Ultimate-PCAP.pcap -T fields -e ip.src -Y "((ipv6.src not in {2a00:6020:ad0b:8380::10, 2a00:6020:ad0b:8321:34fb:d0ff:9ee8:abf2, 2a00:6020:ad0b:8381:15f6:aeec:61d9:205f}) or (ip.src not in {192.168.7.26, 172.16.80.10, 172.16.81.99, 80.154.108.228, 192.168.11.1})) and ((eth.type in {0x0800, 0x86dd}) or (eth.type == 0x8100 and vlan.etype in {0x0800, 0x86dd}))" | wc -l
+ 17676
+
+# check ./filtering-output.pcap too
+$ tshark -r ./filtering-output.pcap | wc -l
+17676
 ```
