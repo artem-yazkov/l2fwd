@@ -150,7 +150,8 @@ void cmdline_show_help(void)
     static char *help[] = {
         "Usage: ",
         "    " EXE_NAME " [EAL options] -- [Application options]",
-        "Show detailed list of EAL options:",
+        "Input port, output port lcores should be specified via EAL options",
+        "Explore them:",
         "    " EXE_NAME " --help",
         "Application options:",
         "    --help (-h)                : Show this help message",
@@ -468,11 +469,15 @@ int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
         }
     }
 
+    uint32_t workers_cnt_pow = 1;
+    while ((ctx->workers_cnt > workers_cnt_pow) && (workers_cnt_pow < 0xFFFF)) {
+        workers_cnt_pow <<= 1;
+    }
     /* Initialize Packets Pool */
     ctx->pack_pool = rte_pktmbuf_pool_create(
         "PACK_POOL",
-        ctx->workers_cnt * 4096,  /* total elements  */
-        256,                      /* per-lcore cache */
+        workers_cnt_pow * MSG_BURST_SIZE * 4 - 1, /* total elements  */
+        MSG_BURST_SIZE * 4,                       /* per-lcore cache */
         0,
         RTE_MBUF_DEFAULT_BUF_SIZE,
         ctx->sock_id
@@ -485,15 +490,15 @@ int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
     if (ctx->lcores_cnt > 1) {
         /* Initialize Stat Messages Pool and Ring, in order Main Core <- Workers communication */
         ctx->stat_pool = rte_mempool_create(
-            "STAT_POOL",        /* name */
-            1024,               /* num elements */
-            sizeof(stat_msg_t), /* element size */
-            256,                /* per-lcore cache */ // TODO:
-            0,                  /* private data size */
-            NULL, NULL,         /* obj_init, obj_init_arg */
-            NULL, NULL,         /* obj_init (per-lcore), arg */
-            ctx->sock_id,       /* socket id */
-            0                   /* flags, default is MP/SC safe */
+            "STAT_POOL",                              /* name */
+            workers_cnt_pow * MSG_BURST_SIZE * 4 - 1, /* num elements */
+            sizeof(stat_msg_t),                       /* element size */
+            MSG_BURST_SIZE * 4,                       /* per-lcore cache */
+            0,                                        /* private data size */
+            NULL, NULL,                               /* obj_init, obj_init_arg */
+            NULL, NULL,                               /* obj_init (per-lcore), arg */
+            ctx->sock_id,                             /* socket id */
+            0                                         /* flags, default is MP/SC safe */
         );
 
         if (!ctx->stat_pool) {
@@ -503,7 +508,7 @@ int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
 
         ctx->stat_ring = rte_ring_create(
             "STAT_RING",
-            1024,
+            workers_cnt_pow * MSG_BURST_SIZE * 4,
             ctx->sock_id,
             RING_F_SC_DEQ
         );
@@ -563,7 +568,7 @@ int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
 {
     // TODO: consider unlikely()
 
-    /* Assume that we have L2/L3 headers places in the first data segment */
+    /* L2/L3 should fit within first data segment */
     if (rte_pktmbuf_data_len(pkt) < sizeof(struct rte_ether_hdr)) {
         return -1;
     }
@@ -720,10 +725,13 @@ int worker_main(void *pctx)
                     stat_acc = (stat_msg_t) { .worker_id = ctx.worker_id };
                     stat_acc_tm = tm_now;
                 } else {
-                    fprintf(stderr, "worker %u, lcore %u: can't enqueue stat message\n", ctx.worker_id, ctx.core_id);
+                    rte_mempool_put(ctx.stat_mp, stat_msg);
+                    fprintf(stderr, "worker %u, lcore %u: can't enqueue stat message\n",
+                        ctx.worker_id, ctx.core_id);
                 }
             } else {
-                fprintf(stderr, "worker %u, lcore %u: can't get stat message from pool\n", ctx.worker_id, ctx.core_id);
+                fprintf(stderr, "worker %u, lcore %u: can't get stat message from pool\n",
+                    ctx.worker_id, ctx.core_id);
             }
         }
 
@@ -806,23 +814,12 @@ int main(const int argc, char *argv[])
     uint64_t   rate_reset_tm = stat_report_tm;
     uint64_t   timer_hz = rte_get_timer_hz();
     while (!rte_atomic32_read(&shared_flags->quit)) {
-        if (config.work_at_main) {
-            /* do the worker job; it is safe to accumulate directly to main counters */
-            wnp_rx = pkt_burst_process(&wctx, &wctx_int, &stat_aggr);
-            /* rate limit control */
-            uint64_t tm_now = rte_get_timer_cycles();
-            if (config.rate_ms_reset && ((tm_now - rate_reset_tm) * 1000 / timer_hz >= config.rate_ms_reset)) {
-                wctx_int.rate_count = 0;
-                rate_reset_tm = tm_now;
-            }
-        }
         /* aggregate statistics from workers on other lcores */
-        stat_msg_t *msgs[MSG_BURST_SIZE];
-        uint32_t    msgs_avail = 0;
         if (ctx_global.lcores_cnt > 1) {
+            stat_msg_t *msgs[MSG_BURST_SIZE];
+            uint32_t    msgs_avail = 0;
             uint32_t    msgs_received = rte_ring_dequeue_burst(
                 ctx_global.stat_ring, (void**)msgs, MSG_BURST_SIZE, &msgs_avail);
-
             for (size_t imsg = 0; imsg < msgs_received; imsg++) {
                 stat_aggr.rx_packets += msgs[imsg]->rx_packets;
                 stat_aggr.rx_bytes += msgs[imsg]->rx_bytes;
@@ -833,7 +830,24 @@ int main(const int argc, char *argv[])
 
                 rte_mempool_put(ctx_global.stat_pool, msgs[imsg]);
             }
+            if (msgs_avail) {
+                /* Timely processing of workers' messages is more important than other tasks */
+                continue;
+            }
         }
+
+        /* do the worker job */
+        if (config.work_at_main) {
+            /* it is safe to accumulate directly to main counters */
+            wnp_rx = pkt_burst_process(&wctx, &wctx_int, &stat_aggr);
+            /* rate limit control */
+            uint64_t tm_now = rte_get_timer_cycles();
+            if (config.rate_ms_reset && ((tm_now - rate_reset_tm) * 1000 / timer_hz >= config.rate_ms_reset)) {
+                wctx_int.rate_count = 0;
+                rate_reset_tm = tm_now;
+            }
+        }
+
         /* interactive statistic bar */
         uint64_t tm_now = rte_get_timer_cycles();
         if ((tm_now - stat_report_tm) * 1000 / timer_hz >= config.stat_ms_repo) {
@@ -890,9 +904,9 @@ int main(const int argc, char *argv[])
                     stat_aggr.dx_packets, tg_DXp, stat_aggr.dx_bytes, tg_DXb);
             fflush(stdout);
             stat_aggr_prev = stat_aggr;
-            stat_report_tm = rte_get_timer_cycles();
+            stat_report_tm = tm_now;
 
-        } else  if ((wnp_rx == 0) && (msgs_avail == 0)) {
+        } else if (wnp_rx == 0) {
             rte_pause();
         }
     }
