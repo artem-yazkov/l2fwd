@@ -1,5 +1,4 @@
 #include <getopt.h>
-#include <locale.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -9,12 +8,13 @@
 
 #include <rte_atomic.h>
 #include <rte_eal.h>
-#include <rte_ether.h>
 #include <rte_ethdev.h>
+#include <rte_ether.h>
+#include <rte_lcore.h>
+#include <rte_log.h>
 #include <rte_malloc.h>
 #include <rte_mbuf.h>
 #include <rte_mempool.h>
-#include <rte_lcore.h>
 
 #define PKT_BURST_SIZE  64
 #define MSG_BURST_SIZE  64
@@ -28,6 +28,10 @@
 
 #define STRINGIFY(x) #x
 #define TO_STRING(x) STRINGIFY(x)
+
+#define CFG_MINV_LOGLEVEL       1
+#define CFG_MAXV_LOGLEVEL       8
+#define CFG_DFLT_LOGLEVEL       7
 
 #define CFG_MINV_RATE_SZ_DROP   0
 #define CFG_MAXV_RATE_SZ_DROP   10000
@@ -53,6 +57,7 @@
 
 typedef struct config_s {
     bool            work_at_main;
+    uint16_t        log_level;
     uint16_t        rate_sz_drop;
     uint16_t        rate_sz_reset;
     uint16_t        rate_ms_reset;
@@ -105,6 +110,9 @@ typedef struct ctx_global_s {
 } ctx_global_t;
 
 static shared_flags_t *g_shared_flags_a;
+int                    g_app_logtype;
+
+#define log_app(level, ...) rte_log(RTE_LOG_ ## level, g_app_logtype, ##__VA_ARGS__)
 
 void sigquit_handler(int signo, siginfo_t *info, void *context)
 {
@@ -156,6 +164,13 @@ void cmdline_show_help(void)
         "Application options:",
         "    --help (-h)                : Show this help message",
         "    --work-at-main (-w)        : Do worker job on main lcore (default: off)",
+
+        "    --log-level (-l) <int>     : Level of application logs"
+                                        " (allowed range: " TO_STRING(CFG_MINV_LOGLEVEL)
+                                        ".." TO_STRING(CFG_MAXV_LOGLEVEL)
+                                        ", default: " TO_STRING(CFG_DFLT_LOGLEVEL) ")",
+        "                                 (8: debug,  7: info, 6: notice, 5: warning, 4: error"
+                                        ", 3: crit, 2: alert, 1: emerg)",
 
         "    --rate-sz-drop (-d) <int>  : Rate Limit DROP Mark, in packets count"
                                         " (allowed range: " TO_STRING(CFG_MINV_RATE_SZ_DROP)
@@ -244,6 +259,7 @@ int cmdline_parse_ip(char *optval, char *optname, int af_family, void *buf_list,
 int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
 {
     *config = (config_t) {
+        .log_level = CFG_DFLT_LOGLEVEL,
         .rate_sz_drop = CFG_DFLT_RATE_SZ_DROP,
         .rate_sz_reset = CFG_DFLT_RATE_SZ_RESET,
         .rate_ms_reset = CFG_DFLT_RATE_MS_RESET,
@@ -257,10 +273,11 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
         return 0;
     }
 
-    char *shortopts = "hwq:d:r:R:s:S:i:I:";
+    char *shortopts = "hwl:q:d:r:R:s:S:i:I:";
     struct option longopts[] = {
         {"help",            no_argument,       NULL, 'h'},
         {"work-at-main",    no_argument,       NULL, 'w'},
+        {"log-level",       required_argument, NULL, 'l'},
         {"rate-sz-drop",    required_argument, NULL, 'd'},
         {"rate-sz-reset",   required_argument, NULL, 'r'},
         {"rate-ms-reset",   required_argument, NULL, 'R'},
@@ -279,6 +296,12 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
             return 0;
         case 'w':
             config->work_at_main = 1;
+            break;
+        case 'l':
+            if (cmdline_parse_stou16(optarg, "--log-level",
+                &config->log_level, CFG_MINV_LOGLEVEL, CFG_MAXV_LOGLEVEL) < 0) {
+                return -1;
+                }
             break;
         case 'd':
             if (cmdline_parse_stou16(optarg, "--rate-sz-drop",
@@ -340,7 +363,7 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
     return 0;
 }
 
-int cmdline_dbg_print(config_t *config)
+void cmdline_dbg_print(config_t *config)
 {
     fprintf(stdout, "    work-at-main: %u\n", config->work_at_main);
     fprintf(stdout, "    rate-sz-drop: %u\n", config->rate_sz_drop);
@@ -361,7 +384,6 @@ int cmdline_dbg_print(config_t *config)
         inet_ntop(AF_INET6, &config->filt_ipv6[ia], ip_str, INET6_ADDRSTRLEN);
         printf("IPv6 addr: %s\n", ip_str);
     }
-    return 0;
 }
 
 int initialize_port(uint16_t port_id, ctx_global_t *ctx)
@@ -393,13 +415,13 @@ int initialize_port(uint16_t port_id, ctx_global_t *ctx)
     }
     /* RX/TX queues */
     for (uint16_t iworker = 0; (port_id == PORT_IN) && (iworker < ctx->workers_cnt); iworker++) {
-        if (rte_eth_rx_queue_setup(port_id, iworker, MSG_BURST_SIZE * 4, ctx->sock_id, NULL, ctx->pack_pool) < 0) {
+        if (rte_eth_rx_queue_setup(port_id, iworker, PKT_BURST_SIZE * 16, ctx->sock_id, NULL, ctx->pack_pool) < 0) {
             fprintf(stderr, "can't create RX queue on port %u: %s\n", port_id, rte_strerror(rte_errno));
             return -1;
         }
     }
     for (uint16_t iworker = 0; (port_id == PORT_OUT) && (iworker < ctx->workers_cnt); iworker++) {
-        if (rte_eth_tx_queue_setup(port_id, iworker, MSG_BURST_SIZE * 4, ctx->sock_id, NULL) < 0) {
+        if (rte_eth_tx_queue_setup(port_id, iworker, PKT_BURST_SIZE * 8, ctx->sock_id, NULL) < 0) {
             fprintf(stderr, "can't create TX queue on port %u: %s\n", port_id, rte_strerror(rte_errno));
             return -1;
         }
@@ -426,9 +448,16 @@ int initialize_port(uint16_t port_id, ctx_global_t *ctx)
 
 int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
 {
-    /* RTE EAL Init */
+    /* Initialize RTE EAL */
     if (rte_eal_init(argc, argv) < 0) {
         fprintf(stderr, "EAL initialization failed: %s\n", rte_strerror(rte_errno));
+        return -1;
+    }
+
+    /* Initialize log subsystem */
+    if (((g_app_logtype = rte_log_register(EXE_NAME)) <= 0) || (rte_log_set_level(g_app_logtype, config->log_level) < 0)
+       ) {
+        fprintf(stderr, "EAL log registration or loglevel set failed: %s\n", rte_strerror(rte_errno));
         return -1;
     }
 
@@ -476,8 +505,8 @@ int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
     /* Initialize Packets Pool */
     ctx->pack_pool = rte_pktmbuf_pool_create(
         "PACK_POOL",
-        workers_cnt_pow * MSG_BURST_SIZE * 4 - 1, /* total elements  */
-        MSG_BURST_SIZE * 4,                       /* per-lcore cache */
+        workers_cnt_pow * PKT_BURST_SIZE * 32 - 1, /* each lcore need: RX/TX queues desc + cache size + spare */
+        PKT_BURST_SIZE * 2,                        /* per-lcore cache */
         0,
         RTE_MBUF_DEFAULT_BUF_SIZE,
         ctx->sock_id
@@ -493,7 +522,7 @@ int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
             "STAT_POOL",                              /* name */
             workers_cnt_pow * MSG_BURST_SIZE * 4 - 1, /* num elements */
             sizeof(stat_msg_t),                       /* element size */
-            MSG_BURST_SIZE * 4,                       /* per-lcore cache */
+            MSG_BURST_SIZE * 2,                       /* per-lcore cache */
             0,                                        /* private data size */
             NULL, NULL,                               /* obj_init, obj_init_arg */
             NULL, NULL,                               /* obj_init (per-lcore), arg */
@@ -566,7 +595,7 @@ void eal_cleanup(const ctx_global_t *ctx)
 
 int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
 {
-    /* L2/L3 should fit within the first data segment */
+    /* L2/L3 headers should fit within the first data segment */
     if (unlikely(rte_pktmbuf_data_len(pkt) < sizeof(struct rte_ether_hdr))) {
         return -1;
     }
@@ -633,10 +662,10 @@ int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
             return -1;
     }
 
-    /* packet Source Mac = PORT_OUT Mac                                     */
-    /* we don't realize L2 Switch logic, so keep destination Mac untouched  */
-    rte_ether_addr_copy(&ctx->port_out_mac, &eth_hdr->src_addr);
-
+    /* We don't implement any L2/L3 Switch logic, so keep MAC untouched
+     *
+     * rte_ether_addr_copy(&ctx->port_out_mac, &eth_hdr->src_addr)
+     */
     return 0;
 }
 
@@ -756,6 +785,9 @@ int main(const int argc, char *argv[])
     bool fl_help = false;
     if ((cmdline_parse(argc, argv, &config, &fl_help)) < 0) {
         return -1;
+    }
+    if (config.log_level >= RTE_LOG_DEBUG) {
+        cmdline_dbg_print(&config);
     }
     if (fl_help) {
         cmdline_show_help();
