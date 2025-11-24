@@ -267,7 +267,7 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
         .stat_ms_repo = CFG_DFLT_STAT_MS_REPO
     };
     int iarg = 1;
-    for (; (iarg < argc) && ((strlen(argv[iarg]) != 2) || strcmp(argv[iarg], "--")); iarg++);
+    for (; (iarg < argc) && ((strlen(argv[iarg]) != 2) || (strcmp(argv[iarg], "--") != 0)); iarg++);
     if (iarg >= argc - 1) {
         printf("no Application arguments found. Work with default values\n");
         return 0;
@@ -377,12 +377,12 @@ void cmdline_dbg_print(config_t *config)
     for (int ia = 0; ia < config->filt_ipv4_cnt; ia++) {
         char ip_str[INET_ADDRSTRLEN];
         inet_ntop(AF_INET, &config->filt_ipv4[ia], ip_str, INET_ADDRSTRLEN);
-        printf("IPv4 addr: %s\n", ip_str);
+        fprintf(stdout, "IPv4 addr: %s\n", ip_str);
     }
     for (int ia = 0; ia < config->filt_ipv6_cnt; ia++) {
         char ip_str[INET6_ADDRSTRLEN];
         inet_ntop(AF_INET6, &config->filt_ipv6[ia], ip_str, INET6_ADDRSTRLEN);
-        printf("IPv6 addr: %s\n", ip_str);
+        fprintf(stdout, "IPv6 addr: %s\n", ip_str);
     }
 }
 
@@ -390,7 +390,7 @@ int initialize_port(uint16_t port_id, ctx_global_t *ctx)
 {
     struct rte_eth_dev_info dev_info;
     if (rte_eth_dev_info_get(port_id, &dev_info) < 0) {
-        fprintf(stderr, "can't get information about port %u: %s\n", port_id, rte_strerror(rte_errno));
+        log_app(ERR, "can't get information about port %u: %s\n", port_id, rte_strerror(rte_errno));
         return -1;
     }
     /* basic configuration */
@@ -410,36 +410,36 @@ int initialize_port(uint16_t port_id, ctx_global_t *ctx)
     };
     port_conf = (struct rte_eth_conf) { 0 };
     if (rte_eth_dev_configure(port_id, ctx->workers_cnt, ctx->workers_cnt, &port_conf) < 0) {
-        fprintf(stderr, "can't configure port %u: %s\n", port_id, rte_strerror(rte_errno));
+        log_app(ERR, "can't configure port %u: %s\n", port_id, rte_strerror(rte_errno));
         return -1;
     }
     /* RX/TX queues */
     for (uint16_t iworker = 0; (port_id == PORT_IN) && (iworker < ctx->workers_cnt); iworker++) {
         if (rte_eth_rx_queue_setup(port_id, iworker, PKT_BURST_SIZE * 16, ctx->sock_id, NULL, ctx->pack_pool) < 0) {
-            fprintf(stderr, "can't create RX queue on port %u: %s\n", port_id, rte_strerror(rte_errno));
+            log_app(ERR, "can't create RX queue on port %u: %s\n", port_id, rte_strerror(rte_errno));
             return -1;
         }
     }
     for (uint16_t iworker = 0; (port_id == PORT_OUT) && (iworker < ctx->workers_cnt); iworker++) {
         if (rte_eth_tx_queue_setup(port_id, iworker, PKT_BURST_SIZE * 8, ctx->sock_id, NULL) < 0) {
-            fprintf(stderr, "can't create TX queue on port %u: %s\n", port_id, rte_strerror(rte_errno));
+            log_app(ERR, "can't create TX queue on port %u: %s\n", port_id, rte_strerror(rte_errno));
             return -1;
         }
     }
 
     /* Finalize configuration */
     if (rte_eth_dev_start(port_id) < 0) {
-        fprintf(stderr, "can't start port %u: %s\n", port_id, rte_strerror(rte_errno));
+        log_app(ERR, "can't start port %u: %s\n", port_id, rte_strerror(rte_errno));
         return -1;
     }
     if (rte_eth_promiscuous_enable(port_id) < 0) {
-        fprintf(stderr, "can't move port %u on promiscuous mode: %s\n", port_id, rte_strerror(rte_errno));
+        log_app(ERR, "can't move port %u on promiscuous mode: %s\n", port_id, rte_strerror(rte_errno));
         return -1;
     }
 
     struct rte_ether_addr *mac_addr = (port_id == PORT_IN) ? &ctx->port_in_mac : &ctx->port_out_mac;
     if (rte_eth_macaddr_get(port_id, mac_addr) < 0) {
-        fprintf(stderr, "can't get mac addr from port %u: %s\n", port_id, rte_strerror(rte_errno));
+        log_app(ERR, "can't get mac addr from port %u: %s\n", port_id, rte_strerror(rte_errno));
         return -1;
     }
 
@@ -454,7 +454,7 @@ int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
         return -1;
     }
 
-    /* Initialize log subsystem */
+    /* Initialize EAL log subsystem */
     if (((g_app_logtype = rte_log_register(EXE_NAME)) <= 0) || (rte_log_set_level(g_app_logtype, config->log_level) < 0)
        ) {
         fprintf(stderr, "EAL log registration or loglevel set failed: %s\n", rte_strerror(rte_errno));
@@ -463,12 +463,12 @@ int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
 
     /* Validate ports */
     if (rte_eth_dev_count_avail() != PORTS_CNT) {
-        fprintf(stderr, "Need 2 valid ports exactly\n");
+        log_app(ERR, "Need 2 valid ports exactly\n");
         return -1;
     }
     if (rte_eth_dev_socket_id(PORT_IN) != rte_eth_dev_socket_id(PORT_OUT)) {
-        fprintf(stdout, "Warning: input and output ports pinned to different sockets; "
-                        "cross-socket work mode reduce performance\n");
+        log_app(WARNING, "Warning: input and output ports pinned to different sockets; "
+                         "cross-socket work mode reduce performance\n");
         ctx->sock_id = SOCKET_ID_ANY;
     } else {
         ctx->sock_id = rte_eth_dev_socket_id(PORT_IN);
@@ -478,8 +478,8 @@ int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
     ctx->lcores_cnt = (uint16_t) rte_lcore_count();
     ctx->workers_cnt = ctx->lcores_cnt - (config->work_at_main ? 0 : 1);
     if (ctx->workers_cnt == 0) {
-        fprintf(stderr, "At least one worker is expected. "
-                        "Either increase the number of lcores or run with --work-at-main option\n");
+        log_app(ERR, "At least one worker is expected. "
+                     "Either increase the number of lcores or run with --work-at-main option\n");
         return -1;
     }
     if (ctx->sock_id != SOCKET_ID_ANY) {
@@ -490,8 +490,8 @@ int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
                 continue;
             }
             if ((int)rte_lcore_to_socket_id(lcore_id) != ctx->sock_id) {
-                fprintf(stdout, "Warning: lcore %u is on different socket that your ports. "
-                                "cross-socket work mode reduce performance\n", lcore_id);
+                log_app(WARNING, "Warning: lcore %u is on different socket that your ports. "
+                                 "cross-socket work mode reduce performance\n", lcore_id);
                 ctx->sock_id = SOCKET_ID_ANY;
                 break;
             }
@@ -512,7 +512,7 @@ int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
         ctx->sock_id
     );
     if (!ctx->pack_pool) {
-        fprintf(stderr, "RTE pool allocation failed: %s\n", rte_strerror(rte_errno));
+        log_app(ERR, "RTE pool allocation failed: %s\n", rte_strerror(rte_errno));
         return -1;
     }
 
@@ -531,7 +531,7 @@ int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
         );
 
         if (!ctx->stat_pool) {
-            fprintf(stderr, "RTE mempool allocation failed: %s\n", rte_strerror(rte_errno));
+            log_app(ERR, "RTE mempool allocation failed: %s\n", rte_strerror(rte_errno));
             return -1;
         }
 
@@ -542,7 +542,7 @@ int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
             RING_F_SC_DEQ
         );
         if (!ctx->stat_ring) {
-            fprintf(stderr, "RTE ring allocation failed: %s\n", rte_strerror(rte_errno));
+            log_app(ERR, "RTE ring allocation failed: %s\n", rte_strerror(rte_errno));
             return -1;
         }
     }
@@ -551,12 +551,12 @@ int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
     if ((initialize_port(PORT_IN, ctx) < 0) || (initialize_port(PORT_OUT, ctx) < 0)) {
         return -1;
     }
-    printf("EAL initialization complete\n");
+    log_app(INFO, "EAL initialization complete\n");
 
     /* Setup quit signals processing */
     g_shared_flags_a = rte_zmalloc(NULL, sizeof(shared_flags_t) * ctx->lcores_cnt, RTE_CACHE_LINE_SIZE);
     if (!g_shared_flags_a){
-        fprintf(stderr, "RTE memory allocation failed: %s\n", rte_strerror(rte_errno));
+        log_app(ERR, "RTE memory allocation failed: %s\n", rte_strerror(rte_errno));
         return -1;
     }
     struct sigaction sa = {.sa_sigaction = sigquit_handler, .sa_flags = SA_SIGINFO};
@@ -569,10 +569,10 @@ int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
         (sigaction(SIGTERM, &sa, NULL) < 0) ||
         (sigaction(SIGHUP, &sa, NULL) < 0)
         ) {
-        fprintf(stderr, "\nCan't setup quit signals handlers: %s\n", strerror(errno));
+        log_app(ERR, "\nCan't setup quit signals handlers: %s\n", strerror(errno));
         return -1;
     }
-    printf("SIGINT / SIGTERM / SIGHUP signals are awaiting to quit\n");
+    log_app(INFO, "SIGINT / SIGTERM / SIGHUP signals are awaiting to quit\n");
 
     return 0;
 }
@@ -723,6 +723,8 @@ uint16_t pkt_burst_process(ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stat_ms
             rte_pktmbuf_free(tx_bufs[i]);
         }
     }
+    log_app(DEBUG, "worker %u: %u packets processed\n", ctx->worker_id, nb_rx);
+
     return nb_rx;
 }
 
@@ -737,7 +739,7 @@ int worker_main(void *pctx)
     shared_flags_t  *shared_flags = &g_shared_flags_a[ctx.worker_id];
     rte_free(pctx);
 
-    printf("worker %u at lcore %u start ... \n", ctx.worker_id, ctx.core_id);
+    log_app(INFO, "worker %u at lcore %u start ... \n", ctx.worker_id, ctx.core_id);
 
     while (!rte_atomic32_read(&shared_flags->quit)) {
         uint16_t np_rx = pkt_burst_process(&ctx, &ctx_int, &stat_acc);
@@ -759,11 +761,11 @@ int worker_main(void *pctx)
                     stat_acc_tm = tm_now;
                 } else {
                     rte_mempool_put(ctx.stat_mp, stat_msg);
-                    fprintf(stderr, "worker %u, lcore %u: can't enqueue stat message\n",
+                    log_app(ERR, "worker %u, lcore %u: can't enqueue stat message\n",
                         ctx.worker_id, ctx.core_id);
                 }
             } else {
-                fprintf(stderr, "worker %u, lcore %u: can't get stat message from pool\n",
+                log_app(ERR, "worker %u, lcore %u: can't get stat message from pool\n",
                     ctx.worker_id, ctx.core_id);
             }
         }
@@ -806,7 +808,7 @@ int main(const int argc, char *argv[])
     RTE_LCORE_FOREACH_WORKER(lcore_id) {
         ctx_worker_t *worker_ctx = rte_zmalloc(NULL, sizeof(ctx_worker_t), 0);
         if (!worker_ctx) {
-            fprintf(stderr, "RTE Memory allocation failed: %s\n", rte_strerror(rte_errno));
+            log_app(ERR, "RTE Memory allocation failed: %s\n", rte_strerror(rte_errno));
             kill(getpid(), SIGTERM);
             break;
         }
@@ -820,7 +822,7 @@ int main(const int argc, char *argv[])
             .config = config,
         };
         if (rte_eal_remote_launch(worker_main, worker_ctx, lcore_id) < 0) {
-            fprintf(stderr, "RTE EAL Remote launch failed:: %s\n", rte_strerror(rte_errno));
+            log_app(ERR, "RTE EAL Remote launch failed:: %s\n", rte_strerror(rte_errno));
             kill(getpid(), SIGTERM);
             break;
         }
@@ -842,7 +844,7 @@ int main(const int argc, char *argv[])
             .stat_ring = ctx_global.stat_ring,
             .config = config,
         };
-        printf("worker %u at main lcore %u start ... \n", wctx.worker_id, wctx.core_id);
+        log_app(ERR, "worker %u at main lcore %u start ... \n", wctx.worker_id, wctx.core_id);
     }
 
     stat_msg_t stat_aggr = {0}, stat_aggr_prev = {0};
