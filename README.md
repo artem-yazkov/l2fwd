@@ -18,7 +18,7 @@ You need several components to build and run the application:
 * tshark and editcap tools for packet capture files manipulation
 
 ### Build instruction
-Here are build steps for the newly created docker container with `ubuntu:latest` image. The steps may be slightly different for other Linux distros.
+Here are build steps for the newly created docker container on top of `ubuntu:latest` image. The steps may be slightly different for other Linux distros.
 
 ```bash
 $ cat /etc/os-release | grep VERSION
@@ -218,7 +218,7 @@ Aggregation statistic every 1000 ms interval
    press Ctrl-c to quit
 ```
 
-### The other options are to set a relative throughput limit
+### The other examples are to set a relative throughput limit
 
 | --rate-sz-drop value | --rate-sz-reset value | effect                                             |
 |----------------------|-----------------------|----------------------------------------------------|
