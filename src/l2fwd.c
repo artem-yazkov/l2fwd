@@ -109,8 +109,8 @@ typedef struct ctx_global_s {
     struct rte_ring        *stat_ring;
 } ctx_global_t;
 
-static shared_flags_t *g_shared_flags_a;
-int                    g_app_logtype;
+static shared_flags_t  g_shared_flags_a[RTE_MAX_LCORE];
+static int             g_app_logtype __rte_cache_aligned;
 
 #define log_app(level, ...) rte_log(RTE_LOG_ ## level, g_app_logtype, ##__VA_ARGS__)
 
@@ -122,9 +122,8 @@ sigquit_handler(int signo, siginfo_t *info, void *context)
         printf("\nSignal %d received, preparing to exit ...\n", signo);
 
         unsigned int lcore_id;
-        unsigned int lcore_idx = 0;
         RTE_LCORE_FOREACH(lcore_id) {
-            rte_atomic32_set(&g_shared_flags_a[lcore_idx++].quit, 1);
+            rte_atomic32_set(&g_shared_flags_a[lcore_id].quit, 1);
         }
     }
 }
@@ -565,11 +564,6 @@ eal_initialize(ctx_global_t *ctx, const config_t *config, const int argc, char *
     log_app(INFO, "EAL initialization complete\n");
 
     /* Setup quit signals processing */
-    g_shared_flags_a = rte_zmalloc(NULL, sizeof(shared_flags_t) * ctx->lcores_cnt, RTE_CACHE_LINE_SIZE);
-    if (!g_shared_flags_a){
-        log_app(ERR, "RTE memory allocation failed: %s\n", rte_strerror(rte_errno));
-        return -1;
-    }
     struct sigaction sa = {.sa_sigaction = sigquit_handler, .sa_flags = SA_SIGINFO};
     sigemptyset(&sa.sa_mask);
     sigaddset(&sa.sa_mask, SIGINT);
@@ -599,7 +593,6 @@ eal_cleanup(const ctx_global_t *ctx)
     rte_ring_free(ctx->stat_ring);
     rte_mempool_free(ctx->stat_pool);
     rte_mempool_free(ctx->pack_pool);
-    rte_free(g_shared_flags_a);
     rte_eal_cleanup();
 
     printf("EAL cleanup complete\n");
@@ -757,12 +750,11 @@ worker_main(void *pctx)
     uint64_t         stat_acc_tm = rte_get_timer_cycles();
     uint64_t         rate_reset_tm = stat_acc_tm;
     const uint64_t   timer_hz = rte_get_timer_hz();
-    shared_flags_t  *shared_flags = &g_shared_flags_a[ctx.worker_id];
     rte_free(pctx);
 
     log_app(INFO, "worker %u at lcore %u start ... \n", ctx.worker_id, ctx.core_id);
 
-    while (!rte_atomic32_read(&shared_flags->quit)) {
+    while (!rte_atomic32_read(&g_shared_flags_a[ctx.core_id].quit)) {
         uint16_t np_rx = pkt_burst_process(&ctx, &ctx_int, &stat_acc);
         uint64_t tm_now = rte_get_timer_cycles();
 
@@ -851,7 +843,6 @@ int main(const int argc, char *argv[])
     }
 
     /* Main lcore processing */
-    shared_flags_t  *shared_flags = &g_shared_flags_a[worker_id];
     ctx_worker_t     wctx = {0};
     ctx_worker_int_t wctx_int = {0};
     uint16_t         wnp_rx = 0;
@@ -872,7 +863,8 @@ int main(const int argc, char *argv[])
     uint64_t   stat_report_tm = rte_get_timer_cycles();
     uint64_t   rate_reset_tm = stat_report_tm;
     uint64_t   timer_hz = rte_get_timer_hz();
-    while (!rte_atomic32_read(&shared_flags->quit)) {
+    lcore_id = rte_get_main_lcore();
+    while (!rte_atomic32_read(&g_shared_flags_a[lcore_id].quit)) {
         /* aggregate statistics from workers on other lcores */
         if (ctx_global.lcores_cnt > 1) {
             stat_msg_t *msgs[MSG_BURST_SIZE];
