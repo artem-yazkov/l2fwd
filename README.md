@@ -347,7 +347,7 @@ Take several of them:
 check these filters both at once
 
 ```bash
-$ sudo ./l2fwd -l 8-8 --vdev=net_pcap0,rx_pcap=./The-Ultimate-PCAP.pcap --vdev=net_pcap1,tx_pcap=./filtering-output.pcap --file-prefix=l2fwd -- --work-at-main --ipv4-filter "192.168.7.26 172.16.80.10 172.16.81.99 80.154.108.228 192.168.11.1" --ipv6-filter "2a00:6020:ad0b:8380::10 2a00:6020:ad0b:8321:34fb:d0ff:9ee8:abf2 2a00:6020:ad0b:8381:15f6:aeec:61d9:205f"
+$ sudo ./l2fwd -l 0 --vdev=net_pcap0,rx_pcap=./The-Ultimate-PCAP.pcap --vdev=net_pcap1,tx_pcap=./filtering-output.pcap --file-prefix=l2fwd -- --work-at-main --ipv4-filter "192.168.7.26 172.16.80.10 172.16.81.99 80.154.108.228 192.168.11.1" --ipv6-filter "2a00:6020:ad0b:8380::10 2a00:6020:ad0b:8321:34fb:d0ff:9ee8:abf2 2a00:6020:ad0b:8381:15f6:aeec:61d9:205f"
 
 EAL: Detected CPU lcores: 12
 EAL: Detected NUMA nodes: 1
