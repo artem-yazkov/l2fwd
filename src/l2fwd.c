@@ -610,6 +610,7 @@ pkt_process(const ctx_worker_t *ctx, const struct rte_mbuf *pkt)
 {
     /* L2/L3 headers should fit within the first data segment */
     if (unlikely(rte_pktmbuf_data_len(pkt) < sizeof(struct rte_ether_hdr))) {
+        log_app(DEBUG, "worker %u: malformed ETH header\n", ctx->worker_id);
         return -1;
     }
     struct rte_ether_hdr *eth_hdr = rte_pktmbuf_mtod(pkt, struct rte_ether_hdr *);
@@ -618,7 +619,8 @@ pkt_process(const ctx_worker_t *ctx, const struct rte_mbuf *pkt)
 
     if (ether_type == RTE_ETHER_TYPE_VLAN) {
         /* Passthrough VLAN */
-        if (rte_pktmbuf_data_len(pkt) < (offset + sizeof(struct rte_vlan_hdr))) {
+        if (unlikely(rte_pktmbuf_data_len(pkt) < (offset + sizeof(struct rte_vlan_hdr)))) {
+            log_app(DEBUG, "worker %u: malformed VLAN header\n", ctx->worker_id);
             return -1;
         }
         struct rte_vlan_hdr *vlan_hdr = rte_pktmbuf_mtod_offset(pkt, struct rte_vlan_hdr *, offset);
@@ -630,10 +632,12 @@ pkt_process(const ctx_worker_t *ctx, const struct rte_mbuf *pkt)
         case RTE_ETHER_TYPE_IPV4:
             {
                 if (unlikely(rte_pktmbuf_data_len(pkt) < (offset + sizeof(struct rte_ipv4_hdr)))) {
+                    log_app(DEBUG, "worker %u: malformed IPV4 header\n", ctx->worker_id);
                     return -1;
                 }
                 struct rte_ipv4_hdr *ipv4_hdr = rte_pktmbuf_mtod_offset(pkt, struct rte_ipv4_hdr *, offset);
                 if (unlikely(ipv4_hdr->version != 4)) {
+                    log_app(DEBUG, "worker %u: unexpected IPV4 version\n", ctx->worker_id);
                     return -1;
                 }
                 /* source ipv4 filtering */
@@ -651,11 +655,13 @@ pkt_process(const ctx_worker_t *ctx, const struct rte_mbuf *pkt)
         case RTE_ETHER_TYPE_IPV6:
             {
                 if (unlikely(rte_pktmbuf_data_len(pkt) < (offset + sizeof(struct rte_ipv6_hdr)))) {
+                    log_app(DEBUG, "worker %u: malformed IPV6 header\n", ctx->worker_id);
                     return -1;
                 }
                 struct rte_ipv6_hdr *ipv6_hdr = rte_pktmbuf_mtod_offset(pkt, struct rte_ipv6_hdr *, offset);
                 uint32_t ver_tc_flow = rte_be_to_cpu_32(ipv6_hdr->vtc_flow);
                 if (unlikely(((ver_tc_flow >> 28) & 0x0F) != 6)) {
+                    log_app(DEBUG, "worker %u: unexpected IPV6 version\n", ctx->worker_id);
                     return -1;
                 }
                 /* source ipv6 filtering */
@@ -736,8 +742,8 @@ pkt_burst_process(const ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stat_msg_t
             stat->dx_bytes += rte_pktmbuf_pkt_len(tx_bufs[i]);
             rte_pktmbuf_free(tx_bufs[i]);
         }
+        log_app(DEBUG, "worker %u: %u packets processed\n", ctx->worker_id, nb_rx);
     }
-    log_app(DEBUG, "worker %u: %u packets processed\n", ctx->worker_id, nb_rx);
 
     return nb_rx;
 }
