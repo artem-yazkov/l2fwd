@@ -270,7 +270,7 @@ $ curl -so The-Ultimate-PCAP.7z https://weberblog.net/wp-content/uploads/2020/02
 $ 7z x -y ./The-Ultimate-PCAP.7z &>/dev/null
 
 # we got file in pcapng format, not supported well by dpdk, so convert it to pcap
-$ editcap -F libpcap -T ether data/The\ Ultimate\ PCAP\ v20251113.pcapng The-Ultimate-PCAP.pcap
+$ editcap -F libpcap -T ether ./The\ Ultimate\ PCAP\ v20251113.pcapng ./The-Ultimate-PCAP.pcap
 ```
 
 ### IP packets filtering
