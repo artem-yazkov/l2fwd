@@ -114,7 +114,8 @@ int                    g_app_logtype;
 
 #define log_app(level, ...) rte_log(RTE_LOG_ ## level, g_app_logtype, ##__VA_ARGS__)
 
-void sigquit_handler(int signo, siginfo_t *info, void *context)
+static void
+sigquit_handler(int signo, siginfo_t *info, void *context)
 {
     (void) info; (void) context;
     if (signo == SIGINT || signo == SIGTERM || signo == SIGHUP) {
@@ -128,17 +129,20 @@ void sigquit_handler(int signo, siginfo_t *info, void *context)
     }
 }
 
-int compare_ipv4(const void *ip4_a, const void *ip4_b)
+static int
+compare_ipv4(const void *ip4_a, const void *ip4_b)
 {
     return memcmp(ip4_a, ip4_b, 4);
 }
 
-int compare_ipv6(const void *ip6_a, const void *ip6_b)
+static int
+compare_ipv6(const void *ip6_a, const void *ip6_b)
 {
     return memcmp(ip6_a, ip6_b, 16);
 }
 
-void convert_counters_to_htags(uint64_t *counters, uint16_t base, char **tags, size_t tagsize, char **labels)
+static void
+convert_counters_to_htags(const uint64_t *counters, uint16_t base, char **tags, size_t tagsize, char **labels)
 {
     for (int itag = 0; tags[itag]; itag++) {
         uint64_t counter = counters[itag];
@@ -153,7 +157,8 @@ void convert_counters_to_htags(uint64_t *counters, uint16_t base, char **tags, s
     }
 }
 
-void cmdline_show_help(void)
+static void
+cmdline_show_help(void)
 {
     static char *help[] = {
         "Usage: ",
@@ -212,7 +217,8 @@ void cmdline_show_help(void)
     }
 }
 
-int cmdline_parse_stou16(char *optval, char *optname, uint16_t *val, uint16_t minv, uint16_t maxv)
+static int
+cmdline_parse_stou16(char *optval, char *optname, uint16_t *val, const uint16_t minv, const uint16_t maxv)
 {
     char *endptr;
     errno = 0;
@@ -227,7 +233,8 @@ int cmdline_parse_stou16(char *optval, char *optname, uint16_t *val, uint16_t mi
 
 }
 
-int cmdline_parse_ip(char *optval, char *optname, int af_family, void *buf_list, uint16_t *ip_cnt)
+static int
+cmdline_parse_ip(const char *optval, char *optname, const int af_family, void *buf_list, uint16_t *ip_cnt)
 {
     char *ip_line = strdup(optval);
     if (!ip_line) {
@@ -256,7 +263,8 @@ int cmdline_parse_ip(char *optval, char *optname, int af_family, void *buf_list,
 }
 
 
-int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
+static int
+cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
 {
     *config = (config_t) {
         .log_level = CFG_DFLT_LOGLEVEL,
@@ -363,7 +371,8 @@ int cmdline_parse(int argc, char **argv, config_t *config, bool *fl_help)
     return 0;
 }
 
-void cmdline_dbg_print(config_t *config)
+static void
+cmdline_dbg_print(const config_t *config)
 {
     fprintf(stdout, "    work-at-main: %u\n", config->work_at_main);
     fprintf(stdout, "    rate-sz-drop: %u\n", config->rate_sz_drop);
@@ -386,7 +395,8 @@ void cmdline_dbg_print(config_t *config)
     }
 }
 
-int initialize_port(uint16_t port_id, ctx_global_t *ctx)
+static int
+initialize_port(const uint16_t port_id, ctx_global_t *ctx)
 {
     struct rte_eth_dev_info dev_info;
     if (rte_eth_dev_info_get(port_id, &dev_info) < 0) {
@@ -446,7 +456,8 @@ int initialize_port(uint16_t port_id, ctx_global_t *ctx)
     return 0;
 }
 
-int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
+static int
+eal_initialize(ctx_global_t *ctx, const config_t *config, const int argc, char **argv)
 {
     /* Initialize RTE EAL */
     if (rte_eal_init(argc, argv) < 0) {
@@ -577,7 +588,8 @@ int eal_initialize(ctx_global_t *ctx, config_t *config, int argc, char **argv)
     return 0;
 }
 
-void eal_cleanup(const ctx_global_t *ctx)
+static void
+eal_cleanup(const ctx_global_t *ctx)
 {
     printf("Cleaning up EAL ...\n");
     for (int port = 0; port < PORTS_CNT; port++) {
@@ -593,7 +605,8 @@ void eal_cleanup(const ctx_global_t *ctx)
     printf("EAL cleanup complete\n");
 }
 
-int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
+static int
+pkt_process(const ctx_worker_t *ctx, const struct rte_mbuf *pkt)
 {
     /* L2/L3 headers should fit within the first data segment */
     if (unlikely(rte_pktmbuf_data_len(pkt) < sizeof(struct rte_ether_hdr))) {
@@ -669,7 +682,8 @@ int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
     return 0;
 }
 
-uint16_t pkt_burst_process(ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stat_msg_t *stat)
+static uint16_t
+pkt_burst_process(const ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stat_msg_t *stat)
 {
     struct rte_mbuf *rx_bufs[PKT_BURST_SIZE];
     struct rte_mbuf *tx_bufs[PKT_BURST_SIZE];
@@ -728,14 +742,15 @@ uint16_t pkt_burst_process(ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stat_ms
     return nb_rx;
 }
 
-int worker_main(void *pctx)
+static int
+worker_main(void *pctx)
 {
     ctx_worker_t     ctx = *(ctx_worker_t *)pctx;
     ctx_worker_int_t ctx_int = {0};
     stat_msg_t       stat_acc = { .worker_id = ctx.worker_id };
     uint64_t         stat_acc_tm = rte_get_timer_cycles();
     uint64_t         rate_reset_tm = stat_acc_tm;
-    uint64_t         timer_hz = rte_get_timer_hz();
+    const uint64_t   timer_hz = rte_get_timer_hz();
     shared_flags_t  *shared_flags = &g_shared_flags_a[ctx.worker_id];
     rte_free(pctx);
 
