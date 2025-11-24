@@ -51,11 +51,14 @@ After successful compilation, it's time to run the program. Try the following:
 $ sudo ./l2fwd -- --help
 Usage: 
     l2fwd [EAL options] -- [Application options]
-Show detailed list of EAL options:
+Input port, output port lcores should be specified via EAL options
+Explore them:
     l2fwd --help
 Application options:
     --help (-h)                : Show this help message
     --work-at-main (-w)        : Do worker job on main lcore (default: off)
+    --log-level (-l) <int>     : Level of application logs (allowed range: 1..8, default: 7)
+                                 (8: debug,  7: info, 6: notice, 5: warning, 4: error, 3: crit, 2: alert, 1: emerg)
     --rate-sz-drop (-d) <int>  : Rate Limit DROP Mark, in packets count (allowed range: 0..10000, default: 0)
     --rate-sz-reset (-r) <int> : Rate Limit RESET Mark, in packets count (allowed range: 0..10000, default: 0)
     --rate-ms-reset (-R) <int> : Rate Limit RESET Mark, in milliseconds (allowed range: 0..60000, default: 0)
@@ -86,7 +89,6 @@ CPU NODE SOCKET CORE L1d:L1i:L2:L3 ONLINE    MAXMHZ   MINMHZ      MHZ
   9    0      0    3 3:3:3:0          yes 4100.0000 800.0000 900.8300
  10    0      0    4 4:4:4:0          yes 4100.0000 800.0000 900.0000
  11    0      0    5 5:5:5:0          yes 4100.0000 800.0000 901.0370
-
 ```
 Then reserve 0-4 lcores for the forwarder workers, and lcore 5 for traffic generator worker, avoid using 6-12 lcores on the same physical cores. By default, the forwarder spawns workers on all available lcores except main, and uses main lcore for management tasks only, let's load it with a worker task also, specifying `--work-at-main` option.
 
@@ -120,7 +122,7 @@ Right after initialization both `fwdin` and `fwdout` interfaces should be create
 
 Now use `dpdk-testpmd` tool as a traffic generator. Take lcore 5 for workers' needs, and 11 lcore (on the same pcore) for management.
 ```bash
-$ sudo sudo dpdk-testpmd -l 5,11 --main-lcore=11 --vdev=net_tap0,remote=fwdin --file-prefix=generator -- --txq=1 --rxq=1 --nb-cores=1 --forward-mode=flowgen --auto-start -i
+$ sudo dpdk-testpmd -l 5,11 --main-lcore=11 --vdev=net_tap0,remote=fwdin --file-prefix=generator -- --txq=1 --rxq=1 --nb-cores=1 --forward-mode=flowgen --auto-start -i
 ....
 Logical Core 5 (socket 0) forwards packets on 1 streams:
   RX P=0/Q=0 (socket 0) -> TX P=0/Q=0 (socket 0) peer=02:00:00:00:00:00
@@ -183,7 +185,7 @@ Run the forwarder and testpmd as in the case above
 $ sudo ./l2fwd -l 0,1,2,3,4 --vdev=net_tap0,iface=fwdin --vdev=net_tap1,iface=fwdout --file-prefix=fwd -- --work-at-main
 
 # 1 worker for generator
-$ sudo sudo dpdk-testpmd -l 5,11 --main-lcore=11 --vdev=net_tap0,remote=fwdin --file-prefix=generator -- --txq=1 --rxq=1 --nb-cores=1 --forward-mode=flowgen --auto-start
+$ sudo dpdk-testpmd -l 5,11 --main-lcore=11 --vdev=net_tap0,remote=fwdin --file-prefix=generator -- --txq=1 --rxq=1 --nb-cores=1 --forward-mode=flowgen --auto-start
 
 # check throughput after several seconds
 Aggregation statistic every 1000 ms interval
@@ -206,7 +208,7 @@ One of possible examples is to set `--rate-sz-drop 6 --rate-sz-reset 10`. That m
 $ sudo ./l2fwd -l 0,1,2,3,4 --vdev=net_tap0,iface=fwdin --vdev=net_tap1,iface=fwdout --file-prefix=fwd -- --work-at-main --rate-sz-drop 6 --rate-sz-reset 10
 
 # 1 worker for generator
-$ sudo sudo dpdk-testpmd -l 5,11 --main-lcore=11 --vdev=net_tap0,remote=fwdin --file-prefix=generator -- --txq=1 --rxq=1 --nb-cores=1 --forward-mode=flowgen --auto-start
+$ sudo dpdk-testpmd -l 5,11 --main-lcore=11 --vdev=net_tap0,remote=fwdin --file-prefix=generator -- --txq=1 --rxq=1 --nb-cores=1 --forward-mode=flowgen --auto-start
 
 # check throughput after several seconds
 Aggregation statistic every 1000 ms interval
@@ -241,7 +243,7 @@ For example, set a limit to 1K packets per second per worker
 $ sudo ./l2fwd -l 0,1,2,3,4 --vdev=net_tap0,iface=fwdin --vdev=net_tap1,iface=fwdout --file-prefix=fwd -- --work-at-main --rate-sz-drop 101 --rate-ms-reset 100
 
 # 1 worker for generator
-$ sudo sudo dpdk-testpmd -l 5,11 --main-lcore=11 --vdev=net_tap0,remote=fwdin --file-prefix=generator -- --txq=1 --rxq=1 --nb-cores=1 --forward-mode=flowgen --auto-start
+$ sudo dpdk-testpmd -l 5,11 --main-lcore=11 --vdev=net_tap0,remote=fwdin --file-prefix=generator -- --txq=1 --rxq=1 --nb-cores=1 --forward-mode=flowgen --auto-start
 
 # check throughput after several seconds
 # throughput values aggregated from all workers as well as cummulative values
