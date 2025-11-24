@@ -391,15 +391,15 @@ int initialize_port(uint16_t port_id, ctx_global_t *ctx)
         fprintf(stderr, "can't configure port %u: %s\n", port_id, rte_strerror(rte_errno));
         return -1;
     }
-    // TODO: custom queue config ?
+    /* RX/TX queues */
     for (uint16_t iworker = 0; (port_id == PORT_IN) && (iworker < ctx->workers_cnt); iworker++) {
-        if (rte_eth_rx_queue_setup(port_id, iworker, 128, ctx->sock_id, NULL, ctx->pack_pool) < 0) {
+        if (rte_eth_rx_queue_setup(port_id, iworker, MSG_BURST_SIZE * 4, ctx->sock_id, NULL, ctx->pack_pool) < 0) {
             fprintf(stderr, "can't create RX queue on port %u: %s\n", port_id, rte_strerror(rte_errno));
             return -1;
         }
     }
     for (uint16_t iworker = 0; (port_id == PORT_OUT) && (iworker < ctx->workers_cnt); iworker++) {
-        if (rte_eth_tx_queue_setup(port_id, iworker, 256, ctx->sock_id, NULL) < 0) {
+        if (rte_eth_tx_queue_setup(port_id, iworker, MSG_BURST_SIZE * 4, ctx->sock_id, NULL) < 0) {
             fprintf(stderr, "can't create TX queue on port %u: %s\n", port_id, rte_strerror(rte_errno));
             return -1;
         }
@@ -566,10 +566,8 @@ void eal_cleanup(const ctx_global_t *ctx)
 
 int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
 {
-    // TODO: consider unlikely()
-
-    /* L2/L3 should fit within first data segment */
-    if (rte_pktmbuf_data_len(pkt) < sizeof(struct rte_ether_hdr)) {
+    /* L2/L3 should fit within the first data segment */
+    if (unlikely(rte_pktmbuf_data_len(pkt) < sizeof(struct rte_ether_hdr))) {
         return -1;
     }
     struct rte_ether_hdr *eth_hdr = rte_pktmbuf_mtod(pkt, struct rte_ether_hdr *);
@@ -589,11 +587,11 @@ int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
     switch (ether_type) {
         case RTE_ETHER_TYPE_IPV4:
             {
-                if (rte_pktmbuf_data_len(pkt) < (offset + sizeof(struct rte_ipv4_hdr))) {
+                if (unlikely(rte_pktmbuf_data_len(pkt) < (offset + sizeof(struct rte_ipv4_hdr)))) {
                     return -1;
                 }
                 struct rte_ipv4_hdr *ipv4_hdr = rte_pktmbuf_mtod_offset(pkt, struct rte_ipv4_hdr *, offset);
-                if (ipv4_hdr->version != 4) {
+                if (unlikely(ipv4_hdr->version != 4)) {
                     return -1;
                 }
                 /* source ipv4 filtering */
@@ -610,12 +608,12 @@ int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
             break;
         case RTE_ETHER_TYPE_IPV6:
             {
-                if (rte_pktmbuf_data_len(pkt) < (offset + sizeof(struct rte_ipv6_hdr))) {
+                if (unlikely(rte_pktmbuf_data_len(pkt) < (offset + sizeof(struct rte_ipv6_hdr)))) {
                     return -1;
                 }
                 struct rte_ipv6_hdr *ipv6_hdr = rte_pktmbuf_mtod_offset(pkt, struct rte_ipv6_hdr *, offset);
                 uint32_t ver_tc_flow = rte_be_to_cpu_32(ipv6_hdr->vtc_flow);
-                if (((ver_tc_flow >> 28) & 0x0F) != 6) {
+                if (unlikely(((ver_tc_flow >> 28) & 0x0F) != 6)) {
                     return -1;
                 }
                 /* source ipv6 filtering */
@@ -635,11 +633,9 @@ int pkt_process(ctx_worker_t *ctx, struct rte_mbuf *pkt)
             return -1;
     }
 
-    /* modify Packet Source MAC to Output Port MAC */
-    // TODO: check/explain this
-    // if (rte_is_same_ether_addr(&ctx->port_in_mac, &eth_hdr->dst_addr)) {
-    //     rte_ether_addr_copy(&ctx->port_out_mac, &eth_hdr->src_addr);
-    // }
+    /* packet Source Mac = PORT_OUT Mac                                     */
+    /* we don't realize L2 Switch logic, so keep destination Mac untouched  */
+    rte_ether_addr_copy(&ctx->port_out_mac, &eth_hdr->src_addr);
 
     return 0;
 }
@@ -648,11 +644,19 @@ uint16_t pkt_burst_process(ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stat_ms
 {
     struct rte_mbuf *rx_bufs[PKT_BURST_SIZE];
     struct rte_mbuf *tx_bufs[PKT_BURST_SIZE];
-    // TODO: Prefetch technique ?
     uint16_t nb_rx = rte_eth_rx_burst(PORT_IN, ctx->worker_id, rx_bufs, PKT_BURST_SIZE);
     uint16_t nb_tx = 0;
     if (nb_rx > 0) {
+        const uint16_t nb_prefetch = 4;
+        for (uint16_t i = 0; (i < nb_prefetch) && (i < nb_rx); i++) {
+            rte_prefetch0(rte_pktmbuf_mtod(rx_bufs[i], void *));
+        }
+
         for (uint16_t i = 0; i < nb_rx; i++) {
+            if (i + nb_prefetch < nb_rx) {
+                rte_prefetch0(rte_pktmbuf_mtod(rx_bufs[i + nb_prefetch], void *));
+            }
+
             stat->rx_packets++;
             stat->rx_bytes += rte_pktmbuf_pkt_len(rx_bufs[i]);
 
