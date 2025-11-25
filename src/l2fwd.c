@@ -726,7 +726,7 @@ pkt_burst_process(const ctx_worker_t *ctx, ctx_worker_int_t *ctx_int, stat_msg_t
             stat->dx_bytes += rte_pktmbuf_pkt_len(tx_bufs[i]);
             rte_pktmbuf_free(tx_bufs[i]);
         }
-        log_app(DEBUG, "worker %u: %u packets processed\n", ctx->worker_id, nb_rx);
+        log_app(DEBUG, "worker %u burst process: nb_rx: %u, nb_tx: %u\n", ctx->worker_id, nb_rx, nb_tx);
     }
 
     return nb_rx;
