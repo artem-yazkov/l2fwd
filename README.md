@@ -46,7 +46,7 @@ all dynamically linked libraries shoud be resolved
 
 ### First Run
 
-After successful compilation, it's time to run the program. Try the following:
+When the program was compiled and hugepages initialized, it's time for the first run. Try the following:
 ```bash
 $ sudo ./l2fwd -- --help
 Usage: 
