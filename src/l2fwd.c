@@ -79,11 +79,6 @@ typedef struct stat_msg_s {
     uint16_t        worker_id;
 } stat_msg_t;
 
-typedef struct shared_flags_s {
-    rte_atomic32_t  quit;
-    uint8_t         paddings[RTE_CACHE_LINE_SIZE - sizeof(rte_atomic32_t)];
-} __rte_cache_aligned shared_flags_t;
-
 typedef struct ctx_worker_int_s {
     uint64_t        rate_count;
 } ctx_worker_int_t;
@@ -109,7 +104,7 @@ typedef struct ctx_global_s {
     struct rte_ring        *stat_ring;
 } ctx_global_t;
 
-static shared_flags_t  g_shared_flags_a[RTE_MAX_LCORE];
+static rte_atomic32_t  g_quit_flag   __rte_cache_aligned = RTE_ATOMIC32_INIT(0);
 static int             g_app_logtype __rte_cache_aligned;
 
 #define log_app(level, ...) rte_log(RTE_LOG_ ## level, g_app_logtype, ##__VA_ARGS__)
@@ -120,11 +115,7 @@ sigquit_handler(int signo, siginfo_t *info, void *context)
     (void) info; (void) context;
     if (signo == SIGINT || signo == SIGTERM || signo == SIGHUP) {
         printf("\nSignal %d received, preparing to exit ...\n", signo);
-
-        unsigned int lcore_id;
-        RTE_LCORE_FOREACH(lcore_id) {
-            rte_atomic32_set(&g_shared_flags_a[lcore_id].quit, 1);
-        }
+        rte_atomic32_set(&g_quit_flag, 1);
     }
 }
 
@@ -754,7 +745,7 @@ worker_main(void *pctx)
 
     log_app(INFO, "worker %u at lcore %u start ... \n", ctx.worker_id, ctx.core_id);
 
-    while (!rte_atomic32_read(&g_shared_flags_a[ctx.core_id].quit)) {
+    while (!rte_atomic32_read(&g_quit_flag)) {
         uint16_t np_rx = pkt_burst_process(&ctx, &ctx_int, &stat_acc);
         uint64_t tm_now = rte_get_timer_cycles();
 
@@ -863,8 +854,7 @@ int main(const int argc, char *argv[])
     uint64_t   stat_report_tm = rte_get_timer_cycles();
     uint64_t   rate_reset_tm = stat_report_tm;
     uint64_t   timer_hz = rte_get_timer_hz();
-    lcore_id = rte_get_main_lcore();
-    while (!rte_atomic32_read(&g_shared_flags_a[lcore_id].quit)) {
+    while (!rte_atomic32_read(&g_quit_flag)) {
         /* aggregate statistics from workers on other lcores */
         if (ctx_global.lcores_cnt > 1) {
             stat_msg_t *msgs[MSG_BURST_SIZE];
