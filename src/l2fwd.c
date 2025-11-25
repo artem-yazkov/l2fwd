@@ -153,7 +153,7 @@ cmdline_show_help(void)
     static char *help[] = {
         "Usage: ",
         "    " EXE_NAME " [EAL options] -- [Application options]",
-        "Input port, output port lcores should be specified via EAL options",
+        "Input port, output port and lcores should be specified via EAL options",
         "Explore them:",
         "    " EXE_NAME " --help",
         "Application options:",

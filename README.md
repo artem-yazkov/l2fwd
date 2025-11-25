@@ -51,7 +51,7 @@ When the program was compiled and hugepages initialized, it's time for the first
 $ sudo ./l2fwd -- --help
 Usage: 
     l2fwd [EAL options] -- [Application options]
-Input port, output port lcores should be specified via EAL options
+Input port, output port and lcores should be specified via EAL options
 Explore them:
     l2fwd --help
 Application options:
